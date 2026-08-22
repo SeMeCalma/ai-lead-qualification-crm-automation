@@ -5,6 +5,7 @@
   "description": "Lead qualification pipeline for NexoFlow Automation.",
   "scripts": {
     "demo": "node scripts/demo.js",
+    "demo:effects": "node scripts/effect-executor-demo.js",
     "eval:ollama": "node --env-file=.env scripts/ollama-evaluation.js",
     "test": "node --test",
     "test:openai": "node --env-file=.env scripts/openai-integration.js",

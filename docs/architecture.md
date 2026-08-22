@@ -64,8 +64,9 @@ The model evaluates. The application scores. The application decides.
   numeric token counters. Raw SDK errors never cross into qualification results.
 - Only `classifyTotalScore` decides `cold`, `warm`, or `hot`.
 - Ingestion must assign `external_lead_id` once before normalization and reuse it
-  across retries. It is exposed as the future idempotency key, but no state is
-  persisted and duplicates are not yet suppressed.
+  across retries. It is the logical idempotency key. Duplicate suppression is
+  implemented only inside one process through `InMemoryEffectStore`; durable
+  duplicate suppression is not implemented.
 
 `qualification.js` is the single authoritative route for AI-output validation,
 derived AI scoring, the confidence gate, total scoring, and classification.
@@ -83,3 +84,66 @@ authoritative contract and removes only the explicitly demonstrated unsupported
 against the complete authoritative schema before scoring or qualification. Both
 real inference paths are opt-in and are never used by `npm test` or the local
 demo. No CRM, messaging, n8n, database, or persistent integration is active.
+
+## Commercial action planning
+
+The next local boundary consumes only a validated normalized lead and the final
+application qualification:
+
+```text
+Auditable qualification result
+  + validated normalized lead
+  |
+  v
+Pure commercial action planner
+  |
+  v
+Validated ActionPlan with deterministic effect identities
+  |
+  v
+Private execution snapshot
+  |
+  v
+Structural + semantic ActionPlan validation
+  |
+  v
+Local effect executor
+  |
+  v
+Replaceable effect-store interface
+  |
+  v
+Process-scoped InMemoryEffectStore
+  |
+  v
+Fake provider-neutral CRM and sales-alert adapters
+```
+
+`action-planner.js` is pure and performs no I/O. It verifies deterministic score,
+total score, category, and logical identity before applying the closed policy in
+`action-plan.schema.json`. Provider output cannot be passed directly to this
+boundary and no LLM adapter participates in planning.
+
+`action-policy.js` is the authoritative executable policy-v1 matrix for effect
+types, operations, order, exact dependencies, and follow-up priority.
+`action-plan.schema.json` owns structural validation and closed payload shapes;
+`action-plan-validation.js` owns cross-field identity, score, category, and
+dependency consistency. The executor uses both against a private deep snapshot
+and never executes directly from a caller-owned object.
+
+The CRM payload is explicitly allowlisted. Free-form `message`, rationale,
+qualitative components, confidence, provider/model data, prompts, tokens, and
+diagnostics never enter an effect payload. `consent_to_contact` is data only and
+has no action semantics in policy v1.
+
+Effect keys are stable SHA-256 identities derived from the effect identity
+version, `external_lead_id`, and effect type. The local executor uses a
+replaceable asynchronous store interface to claim effects, enforce dependencies,
+retain partial successes, and suppress duplicates within one store instance.
+Upsert payloads have a separate canonical `desired_state_hash`, so changed state
+reuses the effect identity and is executed again.
+
+**Process-scoped in-memory idempotency; not durable idempotency.** Claims are
+atomic only inside one Node.js process. A new store or restart loses history;
+there is no exactly-once guarantee, durable lock, scheduled retry, rollback,
+HTTP request, or real external adapter. See `effect-execution.md`.

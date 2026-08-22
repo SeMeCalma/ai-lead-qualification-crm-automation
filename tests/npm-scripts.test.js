@@ -11,3 +11,10 @@ test('opt-in provider runners are not auto-discovered by node --test', () => {
     assert.match(integrationScript, /--env-file=\.env/, scriptName);
   }
 });
+
+test('local effect demo is explicit and requires no environment file', () => {
+  assert.equal(
+    packageJson.scripts['demo:effects'],
+    'node scripts/effect-executor-demo.js',
+  );
+});

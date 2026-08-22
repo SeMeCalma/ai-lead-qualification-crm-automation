@@ -1,0 +1,257 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nexoflow.example/schemas/action-plan.schema.json",
+  "title": "NexoFlow commercial action plan",
+  "description": "Pure, deterministic plan of approved commercial effects after qualification.",
+  "$defs": {
+    "effectKey": {
+      "type": "string",
+      "pattern": "^effect:v1:[a-f0-9]{64}$"
+    },
+    "crmLeadPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "external_lead_id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "source": { "type": "string", "enum": ["website", "api", "manual", "demo"] },
+        "submitted_at": { "type": "string", "format": "date-time" },
+        "first_name": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "last_name": { "type": ["string", "null"] },
+        "email": { "type": "string", "format": "email" },
+        "phone": { "type": ["string", "null"] },
+        "company_name": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "company_size": { "type": "string", "enum": ["1-10", "11-50", "51-200", "201+", "unknown"] },
+        "website": { "type": ["string", "null"], "format": "uri" },
+        "country": { "type": ["string", "null"] },
+        "service_interest": { "type": "string", "enum": ["workflow_automation", "crm_integration", "ai_automation", "other"] },
+        "budget_usd": { "type": ["number", "null"], "minimum": 0 },
+        "monthly_leads": { "type": ["integer", "null"], "minimum": 0 },
+        "timeframe": { "type": "string", "enum": ["immediate", "30_days", "90_days", "exploring"] },
+        "decision_role": { "type": "string", "enum": ["decision_maker", "influencer", "researcher", "unknown"] },
+        "current_crm": { "type": ["string", "null"] },
+        "current_automation_tool": { "type": ["string", "null"] },
+        "preferred_language": { "type": ["string", "null"], "enum": ["es", "en", null] },
+        "consent_to_contact": { "type": "boolean" },
+        "utm_source": { "type": ["string", "null"] },
+        "utm_campaign": { "type": ["string", "null"] },
+        "lead_category": { "type": "string", "enum": ["hot", "warm", "cold"] },
+        "deterministic_score": { "type": "integer", "minimum": 0, "maximum": 75 },
+        "effective_ai_score": { "type": "integer", "minimum": 0, "maximum": 25 },
+        "total_score": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "ai_policy_status": { "type": "string", "enum": ["valid", "low_confidence", "invalid_ai_output", "provider_error"] }
+      },
+      "required": [
+        "external_lead_id", "source", "submitted_at", "first_name", "last_name",
+        "email", "phone", "company_name", "company_size", "website", "country",
+        "service_interest", "budget_usd", "monthly_leads", "timeframe",
+        "decision_role", "current_crm", "current_automation_tool",
+        "preferred_language", "consent_to_contact", "utm_source", "utm_campaign",
+        "lead_category", "deterministic_score", "effective_ai_score", "total_score",
+        "ai_policy_status"
+      ]
+    },
+    "opportunityPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "external_lead_id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "company_name": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "service_interest": { "type": "string", "enum": ["workflow_automation", "crm_integration", "ai_automation", "other"] },
+        "lead_category": { "const": "hot" },
+        "total_score": { "type": "integer", "minimum": 75, "maximum": 100 }
+      },
+      "required": ["external_lead_id", "company_name", "service_interest", "lead_category", "total_score"]
+    },
+    "followUpPayload": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "external_lead_id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "lead_category": { "const": "hot" },
+            "priority": { "const": "urgent" }
+          },
+          "required": ["external_lead_id", "lead_category", "priority"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "external_lead_id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "lead_category": { "const": "warm" },
+            "priority": { "const": "normal" }
+          },
+          "required": ["external_lead_id", "lead_category", "priority"]
+        }
+      ]
+    },
+    "hotAlertPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "external_lead_id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "company_name": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "service_interest": { "type": "string", "enum": ["workflow_automation", "crm_integration", "ai_automation", "other"] },
+        "lead_category": { "const": "hot" },
+        "total_score": { "type": "integer", "minimum": 75, "maximum": 100 }
+      },
+      "required": ["external_lead_id", "company_name", "service_interest", "lead_category", "total_score"]
+    },
+    "crmLeadEffect": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "effect_key": { "$ref": "#/$defs/effectKey" },
+        "effect_type": { "const": "crm.lead.upsert" },
+        "effect_identity_version": { "const": "1" },
+        "operation": { "const": "upsert" },
+        "depends_on": { "type": "array", "maxItems": 0 },
+        "payload": { "$ref": "#/$defs/crmLeadPayload" }
+      },
+      "required": ["effect_key", "effect_type", "effect_identity_version", "operation", "depends_on", "payload"]
+    },
+    "crmOpportunityEffect": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "effect_key": { "$ref": "#/$defs/effectKey" },
+        "effect_type": { "const": "crm.opportunity.upsert" },
+        "effect_identity_version": { "const": "1" },
+        "operation": { "const": "upsert" },
+        "depends_on": { "type": "array", "minItems": 1, "maxItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/effectKey" } },
+        "payload": { "$ref": "#/$defs/opportunityPayload" }
+      },
+      "required": ["effect_key", "effect_type", "effect_identity_version", "operation", "depends_on", "payload"]
+    },
+    "crmFollowUpEffect": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "effect_key": { "$ref": "#/$defs/effectKey" },
+        "effect_type": { "const": "crm.follow_up.upsert" },
+        "effect_identity_version": { "const": "1" },
+        "operation": { "const": "upsert" },
+        "depends_on": { "type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true, "items": { "$ref": "#/$defs/effectKey" } },
+        "payload": { "$ref": "#/$defs/followUpPayload" }
+      },
+      "required": ["effect_key", "effect_type", "effect_identity_version", "operation", "depends_on", "payload"]
+    },
+    "hotAlertEffect": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "effect_key": { "$ref": "#/$defs/effectKey" },
+        "effect_type": { "const": "sales.hot_alert.create_once" },
+        "effect_identity_version": { "const": "1" },
+        "operation": { "const": "create_once" },
+        "depends_on": { "type": "array", "minItems": 3, "maxItems": 3, "uniqueItems": true, "items": { "$ref": "#/$defs/effectKey" } },
+        "payload": { "$ref": "#/$defs/hotAlertPayload" }
+      },
+      "required": ["effect_key", "effect_type", "effect_identity_version", "operation", "depends_on", "payload"]
+    },
+    "effect": {
+      "oneOf": [
+        { "$ref": "#/$defs/crmLeadEffect" },
+        { "$ref": "#/$defs/crmOpportunityEffect" },
+        { "$ref": "#/$defs/crmFollowUpEffect" },
+        { "$ref": "#/$defs/hotAlertEffect" }
+      ]
+    },
+    "plannedPlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "plan_version": { "const": "1" },
+        "effect_identity_version": { "const": "1" },
+        "external_lead_id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "planning_status": { "const": "planned" },
+        "skip_reason": { "type": "null" },
+        "lead_category": { "type": "string", "enum": ["hot", "warm", "cold"] },
+        "effects": { "type": "array", "minItems": 1, "maxItems": 4, "items": { "$ref": "#/$defs/effect" } }
+      },
+      "required": ["plan_version", "effect_identity_version", "external_lead_id", "planning_status", "skip_reason", "lead_category", "effects"],
+      "allOf": [
+        {
+          "if": {
+            "properties": { "lead_category": { "const": "hot" } },
+            "required": ["lead_category"]
+          },
+          "then": {
+            "properties": {
+              "effects": {
+                "type": "array",
+                "prefixItems": [
+                  { "$ref": "#/$defs/crmLeadEffect" },
+                  { "$ref": "#/$defs/crmOpportunityEffect" },
+                  { "$ref": "#/$defs/crmFollowUpEffect" },
+                  { "$ref": "#/$defs/hotAlertEffect" }
+                ],
+                "items": false,
+                "minItems": 4,
+                "maxItems": 4
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "lead_category": { "const": "warm" } },
+            "required": ["lead_category"]
+          },
+          "then": {
+            "properties": {
+              "effects": {
+                "type": "array",
+                "prefixItems": [
+                  { "$ref": "#/$defs/crmLeadEffect" },
+                  { "$ref": "#/$defs/crmFollowUpEffect" }
+                ],
+                "items": false,
+                "minItems": 2,
+                "maxItems": 2
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "lead_category": { "const": "cold" } },
+            "required": ["lead_category"]
+          },
+          "then": {
+            "properties": {
+              "effects": {
+                "type": "array",
+                "prefixItems": [
+                  { "$ref": "#/$defs/crmLeadEffect" }
+                ],
+                "items": false,
+                "minItems": 1,
+                "maxItems": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "skippedPlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "plan_version": { "const": "1" },
+        "effect_identity_version": { "const": "1" },
+        "external_lead_id": { "type": "null" },
+        "planning_status": { "const": "skipped" },
+        "skip_reason": { "const": "invalid_input" },
+        "lead_category": { "type": "null" },
+        "effects": { "type": "array", "maxItems": 0 }
+      },
+      "required": ["plan_version", "effect_identity_version", "external_lead_id", "planning_status", "skip_reason", "lead_category", "effects"]
+    }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/plannedPlan" },
+    { "$ref": "#/$defs/skippedPlan" }
+  ]
+}
