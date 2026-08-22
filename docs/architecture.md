@@ -1,6 +1,6 @@
 # Architecture
 
-## Sprint 0 block 5 local pipeline
+## Qualification pipeline
 
 ```text
 Lead
@@ -18,7 +18,7 @@ Deterministic scoring (application code, 0-75)
 Safe AI input builder (qualitative allowlist, no PII)
   |
   v
-[simulated output; future provider not connected]
+[local simulator OR OpenAI Responses API OR local Ollama Chat API]
   |
   v
 Structured qualitative components (model output, 0-10/8/4/3)
@@ -59,6 +59,9 @@ The model evaluates. The application scores. The application decides.
 - Invalid AI output adds zero points and cannot prevent deterministic scoring.
 - Provider failure, invalid output, low confidence, and valid output remain
   distinct auditable states; provider exception details are not exposed.
+- Diagnostics cross boundaries only through an allowlisted structure containing
+  stage, internal code, safe numeric/status metadata, retryability, and optional
+  numeric token counters. Raw SDK errors never cross into qualification results.
 - Only `classifyTotalScore` decides `cold`, `warm`, or `hot`.
 - Ingestion must assign `external_lead_id` once before normalization and reuse it
   across retries. It is exposed as the future idempotency key, but no state is
@@ -67,7 +70,16 @@ The model evaluates. The application scores. The application decides.
 `qualification.js` is the single authoritative route for AI-output validation,
 derived AI scoring, the confidence gate, total scoring, and classification.
 `pipeline.js` only validates/normalizes input, prepares safe AI data, captures the
-provider outcome, and delegates qualification.
+provider outcome, and delegates qualification. Its asynchronous provider path
+depends on the small `evaluateLead(safeAiInput)` interface, not on a provider SDK.
 
-No HTTP, provider SDK, credential, n8n workflow, or external integration is
-active in this architecture.
+`providers/openai-provider.js` is the only module coupled to the OpenAI SDK. It
+loads the versioned prompts, reuses the authoritative AI-output schema, and
+sanitizes provider failures. `providers/ollama-provider.js` uses the same prompts,
+schema, interface, and diagnostics with a loopback-only native HTTP adapter.
+`providers/ollama-schema.js` derives its transport schema in memory from the
+authoritative contract and removes only the explicitly demonstrated unsupported
+`properties.rationale.pattern` keyword. Ollama output is still validated locally
+against the complete authoritative schema before scoring or qualification. Both
+real inference paths are opt-in and are never used by `npm test` or the local
+demo. No CRM, messaging, n8n, database, or persistent integration is active.

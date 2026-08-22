@@ -3,8 +3,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
-const { qualifyLead } = require('../src/pipeline');
+const { qualifyLead, qualifyLeadWithProvider } = require('../src/pipeline');
 const { AI_CONFIDENCE_THRESHOLD } = require('../src/ai-output');
+const { createAiDiagnostic } = require('../src/ai-diagnostics');
 
 const readJson = (relativePath) =>
   JSON.parse(fs.readFileSync(path.join(__dirname, '..', relativePath), 'utf8'));
@@ -26,6 +27,7 @@ const aiOutput = ({
 
 const QUALIFICATION_RESULT_FIELDS = [
   'ai_components',
+  'ai_diagnostic',
   'ai_policy_status',
   'ai_score',
   'ai_validation_errors',
@@ -133,6 +135,23 @@ test('invalid AI output falls back to deterministic scoring', () => {
   assert.equal(result.ai_policy_status, 'invalid_ai_output');
   assert.equal(result.deterministic_score, 56);
   assert.equal(result.ai_score, 0);
+  assert.equal(result.effective_ai_score, 0);
+  assert.equal(result.total_score, 56);
+  assert.equal(result.lead_category, 'warm');
+  assert.equal(result.ai_diagnostic.internal_error_code, 'invalid_ai_output');
+  assert.equal(result.ai_diagnostic.stage, 'local_schema_validation');
+});
+
+test('locally schema-invalid AI output is distinct from malformed JSON', () => {
+  const result = qualifyLead(
+    readJson('examples/lead-warm.json'),
+    JSON.stringify(aiOutput({ purchase_intent: 11 })),
+  );
+
+  assert.equal(result.ai_validation_status, 'invalid');
+  assert.equal(result.ai_policy_status, 'invalid_ai_output');
+  assert.equal(result.ai_diagnostic.internal_error_code, 'schema_validation_error');
+  assert.equal(result.ai_diagnostic.stage, 'local_schema_validation');
   assert.equal(result.effective_ai_score, 0);
   assert.equal(result.total_score, 56);
   assert.equal(result.lead_category, 'warm');
@@ -267,4 +286,126 @@ test('duplicate external lead IDs produce the same logical processing identity',
   assert.equal(first.external_lead_id, second.external_lead_id);
   assert.equal(first.idempotency_key, second.idempotency_key);
   assert.equal(first.idempotency_key, 'lead_demo_hot_001');
+});
+
+test('async provider path reuses safe input and existing qualification logic', async () => {
+  const lead = readJson('examples/lead-warm.json');
+  let receivedInput;
+  const provider = {
+    async evaluateLead(safeInput) {
+      receivedInput = safeInput;
+      return {
+        raw_output: JSON.stringify(
+          aiOutput({
+            purchase_intent: 8,
+            problem_fit: 6,
+            clarity: 3,
+            urgency_evidence: 2,
+          }),
+        ),
+        provider_diagnostic: createAiDiagnostic('success', {
+          provider_response_status: 'completed',
+          token_usage: { input_tokens: 20, output_tokens: 10, total_tokens: 30 },
+        }),
+      };
+    },
+  };
+
+  const result = await qualifyLeadWithProvider(lead, provider);
+
+  assert.equal(Object.hasOwn(receivedInput, 'email'), false);
+  assert.equal(Object.hasOwn(receivedInput, 'company_name'), false);
+  assert.equal(result.ai_score, 19);
+  assert.equal(result.effective_ai_score, 19);
+  assert.equal(result.total_score, 75);
+  assert.equal(result.lead_category, 'hot');
+  assert.equal(result.processing_status, 'completed');
+  assert.equal(result.ai_diagnostic.internal_error_code, 'success');
+  assert.equal(result.ai_diagnostic.token_usage.total_tokens, 30);
+});
+
+test('async provider errors use deterministic fallback without leaking details', async () => {
+  const provider = {
+    async evaluateLead() {
+      throw new Error('secret API key, headers, request, and stack details');
+    },
+  };
+
+  const result = await qualifyLeadWithProvider(
+    readJson('examples/lead-warm.json'),
+    provider,
+  );
+
+  assert.equal(result.ai_policy_status, 'provider_error');
+  assert.equal(result.ai_validation_status, 'not_run');
+  assert.equal(result.effective_ai_score, 0);
+  assert.equal(result.total_score, 56);
+  assert.equal(result.lead_category, 'warm');
+  assert.equal(result.ai_diagnostic.internal_error_code, 'transport_error');
+  assert.doesNotMatch(JSON.stringify(result), /secret|headers|request|stack/i);
+});
+
+test('every observable provider failure keeps deterministic fallback', async (t) => {
+  const scenarios = [
+    ['configuration_error', null],
+    ['request_construction_error', null],
+    ['transport_error', null],
+    ['timeout', null],
+    ['authentication_error', 401],
+    ['permission_error', 403],
+    ['rate_limit_error', 429],
+    ['bad_request', 400],
+    ['server_error', 500],
+    ['provider_refusal', null],
+    ['incomplete_response', null],
+    ['empty_response', null],
+  ];
+
+  for (const [code, status] of scenarios) {
+    await t.test(code, async () => {
+      const provider = {
+        async evaluateLead() {
+          const error = new Error('SENSITIVE_SENTINEL_VALUE');
+          error.diagnostic = createAiDiagnostic(code, {
+            provider_http_status: status,
+          });
+          throw error;
+        },
+      };
+
+      const result = await qualifyLeadWithProvider(
+        readJson('examples/lead-warm.json'),
+        provider,
+      );
+
+      assert.equal(result.ai_diagnostic.internal_error_code, code);
+      assert.equal(result.ai_policy_status, 'provider_error');
+      assert.equal(result.ai_validation_status, 'not_run');
+      assert.equal(result.ai_score, 0);
+      assert.equal(result.effective_ai_score, 0);
+      assert.equal(result.deterministic_score, 56);
+      assert.equal(result.total_score, 56);
+      assert.equal(result.lead_category, 'warm');
+      assert.doesNotMatch(JSON.stringify(result), /SENSITIVE_SENTINEL_VALUE/);
+    });
+  }
+});
+
+test('invalid input prevents async provider execution', async () => {
+  let providerCalls = 0;
+  const provider = {
+    async evaluateLead() {
+      providerCalls += 1;
+      return JSON.stringify(aiOutput());
+    },
+  };
+
+  const result = await qualifyLeadWithProvider(
+    readJson('examples/lead-invalid.json'),
+    provider,
+  );
+
+  assert.equal(providerCalls, 0);
+  assert.equal(result.processing_status, 'rejected');
+  assert.equal(result.lead_category, null);
 });

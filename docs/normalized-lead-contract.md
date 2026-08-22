@@ -96,6 +96,17 @@ A completed qualification has this exact top-level shape:
   "ai_validation_status": "valid",
   "ai_validation_errors": [],
   "ai_policy_status": "valid",
+  "ai_diagnostic": {
+    "status": "success",
+    "stage": "qualification",
+    "internal_error_code": "success",
+    "provider_http_status": null,
+    "provider_error_type": null,
+    "provider_error_code": null,
+    "provider_response_status": "completed",
+    "retryable": false,
+    "token_usage": null
+  },
   "processing_status": "completed"
 }
 ```
@@ -110,6 +121,8 @@ A completed qualification has this exact top-level shape:
 
 Provider errors never expose exception messages or stack traces in the commercial
 result. They contribute zero AI points while deterministic qualification completes.
+`ai_diagnostic` contains only allowlisted status metadata; its exact taxonomy is
+documented in `openai-integration.md`.
 
 ## Rejected result
 
@@ -132,6 +145,17 @@ Invalid raw input stops the pipeline immediately:
   "ai_validation_status": "not_run",
   "ai_validation_errors": [],
   "ai_policy_status": "not_run",
+  "ai_diagnostic": {
+    "status": "not_run",
+    "stage": "input_validation",
+    "internal_error_code": "not_run",
+    "provider_http_status": null,
+    "provider_error_type": null,
+    "provider_error_code": null,
+    "provider_response_status": null,
+    "retryable": false,
+    "token_usage": null
+  },
   "processing_status": "rejected"
 }
 ```

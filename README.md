@@ -4,13 +4,18 @@ An end-to-end sales automation case study for receiving inbound B2B leads,
 validating their data, applying explainable qualification rules, and preparing
 them for later CRM and communication workflows.
 
-## Sprint 0 status
+## Status
 
-This repository currently contains the base structure, the inbound lead data
-contract, deterministic lead scoring, a safe future-provider input builder, and
-a validated qualitative contract for simulated future AI output. It now runs a
-complete local fixture-based qualification pipeline. It does not call n8n,
-OpenAI, HubSpot, Slack, Gmail, or any external API.
+Sprint 0 provides the complete local fixture-based qualification pipeline.
+Sprint 1 adds isolated, opt-in OpenAI and local Ollama providers using Structured
+Outputs. Normal tests and the demo use mocks or fixtures and make no model or
+external calls. HubSpot, Slack, Gmail, n8n, databases, and other integrations
+remain out of scope.
+
+The Ollama path has completed a real local end-to-end test. The OpenAI path is
+implemented and reached the Responses API, but its authorized real test was
+blocked by HTTP 429 `insufficient_quota`; it has not yet completed a successful
+end-to-end provider evaluation.
 
 Current deliverables:
 
@@ -24,8 +29,8 @@ Current deliverables:
 - Draft 2020-12 runtime validation with schemas as the structural source of truth;
 - local end-to-end qualification with auditable fallback states;
 - automated tests for every scoring threshold and category boundary;
-- placeholder-only environment configuration;
-- empty directories reserved for later Sprint 0 artifacts.
+- safe environment-variable templates with local secrets excluded from Git;
+- isolated provider adapters and opt-in integration/evaluation commands.
 
 ## Repository structure
 
@@ -44,6 +49,8 @@ Current deliverables:
 |   |-- architecture.md
 |   |-- data-contract.md
 |   |-- normalized-lead-contract.md
+|   |-- ollama-integration.md
+|   |-- openai-integration.md
 |   `-- scoring.md
 |-- examples/
 |   |-- lead-cold.json
@@ -60,24 +67,39 @@ Current deliverables:
 |   `-- lead-qualification.user.md
 |-- src/
 |   |-- ai-input.js
+|   |-- ai-diagnostics.js
 |   |-- ai-output.js
 |   |-- ai-prompt.js
 |   |-- lead-input.js
+|   |-- llm-integration-report.js
 |   |-- pipeline.js
+|   |-- providers/
+|   |   |-- ollama-provider.js
+|   |   |-- ollama-schema.js
+|   |   `-- openai-provider.js
 |   |-- qualification.js
 |   |-- schema-validation.js
 |   |-- structured-input.js
 |   `-- scoring.js
 |-- scripts/
-|   `-- demo.js
+|   |-- demo.js
+|   |-- ollama-evaluation.js
+|   |-- ollama-integration.js
+|   `-- openai-integration.js
 |-- tests/
 |   |-- fixtures/ai/
 |   |-- fixtures/leads/
 |   |-- ai-input.test.js
+|   |-- ai-diagnostics.test.js
 |   |-- ai-output.test.js
 |   |-- ai-scoring-integration.test.js
 |   |-- demo.test.js
 |   |-- lead-input.test.js
+|   |-- openai-provider.test.js
+|   |-- openai-integration-report.test.js
+|   |-- ollama-provider.test.js
+|   |-- ollama-schema.test.js
+|   |-- ollama-evaluation.test.js
 |   |-- pipeline.test.js
 |   |-- prompts.test.js
 |   |-- schema-parity.test.js
@@ -104,17 +126,51 @@ The demo prints only the lead ID, deterministic score, derived AI scores, total,
 category, and processing status. It does not print names, email addresses, phone
 numbers, company names, or messages.
 
+The real provider test is intentionally separate and must never be included in
+`npm test`:
+
+```powershell
+npm run test:openai
+```
+
+This command loads the ignored local `.env`, may consume OpenAI credits, and must
+only be run explicitly after authorization. See `docs/openai-integration.md`.
+
+The Ollama inference test is also explicit and is never part of `npm test`:
+
+```powershell
+npm run test:ollama
+```
+
+It uses the installed local model configured by `OLLAMA_MODEL`. See
+`docs/ollama-integration.md`.
+
+The local calibration/evaluation runner is separately opt-in:
+
+```powershell
+npm run eval:ollama
+```
+
+It performs five sequential observations for each synthetic HOT, WARM, and COLD
+fixture. Sanitized concrete results are written to a Git-ignored local artifact;
+only the runner, methodology, and unit-tested aggregation logic are versioned.
+
+The initial observation used local `qwen3.5:9b`: 15 runs total (5 HOT, 5 WARM,
+5 COLD), 100% authoritative-schema validation success, and zero observed
+variance in AI scores and qualitative components within each fixture. This is a
+small evaluation over three synthetic fixtures. It is not evidence of
+generalization and must not be interpreted as a general benchmark of Qwen.
+
 ## Safety and scope
 
 All examples are synthetic and use the reserved `.example` top-level domain.
 Never commit API keys, OAuth credentials, access or refresh tokens, Slack
 webhook URLs, or real customer data.
 
-The n8n workflows, provider-specific prompt wiring, CRM mappings, and integration
-behavior belong to later iterations. The current AI boundary operates on local
-simulated outputs only. A future model can evaluate components but cannot provide
-an aggregate score or select a lead category.
+The provider can evaluate components but cannot provide an aggregate score or
+select a lead category. Provider failures add zero AI points and preserve the
+deterministic qualification path.
 
-`ajv` and `ajv-formats` are the only runtime dependencies. They compile the
-versioned Draft 2020-12 schemas and validate RFC formats locally; they perform no
-network calls.
+`ajv` and `ajv-formats` validate the versioned Draft 2020-12 schemas locally.
+The official `openai` SDK is used only behind its isolated opt-in provider. The
+Ollama adapter uses Node's native `fetch` and adds no dependency.

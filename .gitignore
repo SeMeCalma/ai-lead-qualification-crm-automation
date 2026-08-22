@@ -16,10 +16,11 @@ coverage/
 .coverage
 tmp/
 *.log
+tests/evaluation/results/*.json
+tests/evaluation/results/*.tmp
 
 # Editor and operating-system files
 .idea/
 .vscode/
 .DS_Store
 Thumbs.db
-
