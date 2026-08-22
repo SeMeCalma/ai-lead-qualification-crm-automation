@@ -113,7 +113,9 @@ Local effect executor
 Replaceable effect-store interface
   |
   v
-Process-scoped InMemoryEffectStore
+EffectStore implementation
+  |-- Process-scoped InMemoryEffectStore
+  `-- Durable PostgresEffectStore
   |
   v
 Fake provider-neutral CRM and sales-alert adapters
@@ -143,7 +145,11 @@ retain partial successes, and suppress duplicates within one store instance.
 Upsert payloads have a separate canonical `desired_state_hash`, so changed state
 reuses the effect identity and is executed again.
 
-**Process-scoped in-memory idempotency; not durable idempotency.** Claims are
-atomic only inside one Node.js process. A new store or restart loses history;
-there is no exactly-once guarantee, durable lock, scheduled retry, rollback,
-HTTP request, or real external adapter. See `effect-execution.md`.
+The in-memory implementation remains process-scoped. The optional PostgreSQL
+implementation persists the ledger and uses short transactions, row locks,
+execution tokens, and expiring leases for cross-process claims. It never keeps a
+transaction open while an adapter runs. PostgreSQL does not close the crash
+window between provider success and `markSucceeded`, so there is no exactly-once
+guarantee. There is still no scheduled retry, background worker, outbox,
+rollback, application HTTP endpoint, or real external adapter. See
+`effect-execution.md` and `postgres-effect-store.md`.

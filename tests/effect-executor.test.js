@@ -146,15 +146,113 @@ test('duplicate concurrent execution claims each effect only once in-process', a
   );
 });
 
-test('succeeded create-once remains suppressed on later HOT plans', async () => {
-  const plan = planFixture('lead-hot.json');
+test('succeeded create-once records but never applies a later changed state', async () => {
+  const initialPlan = planFixture('lead-hot.json');
+  const changedPlan = planFixture(
+    'lead-hot.json',
+    aiOutput({ purchase_intent: 1 }),
+  );
   const store = new InMemoryEffectStore();
   const adapters = fakeAdapters();
 
-  await executeActionPlan(plan, { store, adapters });
-  await executeActionPlan(structuredClone(plan), { store, adapters });
+  await executeActionPlan(initialPlan, { store, adapters });
+  const changedResult = await executeActionPlan(changedPlan, { store, adapters });
 
   assert.equal(invocationCount(adapters, 'sales.hot_alert.create_once'), 1);
+  const initialAlert = initialPlan.effects.find(
+    (effect) => effect.effect_type === 'sales.hot_alert.create_once',
+  );
+  const changedAlert = changedPlan.effects.find(
+    (effect) => effect.effect_type === 'sales.hot_alert.create_once',
+  );
+  const record = await store.get(initialAlert.effect_key);
+  assert.equal(record.status, 'succeeded');
+  assert.equal(record.applied_state_hash, createDesiredStateHash(initialAlert));
+  assert.equal(record.desired_state_hash, createDesiredStateHash(changedAlert));
+  assert.notEqual(record.applied_state_hash, record.desired_state_hash);
+  assert.equal(
+    changedResult.effects.find(
+      (effect) => effect.effect_type === 'sales.hot_alert.create_once',
+    ).execution_action,
+    'suppressed_create_once',
+  );
+});
+
+test('create-once stays succeeded when a changed desired state arrives during execution', async () => {
+  const rawLead = readJson('examples/lead-hot.json');
+  const normalizedLead = normalizeLead(rawLead);
+  const initialPlan = planCommercialActions(
+    normalizedLead,
+    qualifyLead(rawLead, aiOutput()),
+  );
+  const changedPlan = planCommercialActions(
+    normalizedLead,
+    qualifyLead(rawLead, aiOutput({ purchase_intent: 1 })),
+  );
+  let releaseAlert;
+  let announceAlertStarted;
+  const alertStarted = new Promise((resolve) => {
+    announceAlertStarted = resolve;
+  });
+  const alertGate = new Promise((resolve) => {
+    releaseAlert = resolve;
+  });
+  const salesInvocations = [];
+  const adapters = {
+    crm: createFakeCrmAdapter(),
+    sales: {
+      async execute(effect) {
+        salesInvocations.push(structuredClone(effect));
+        announceAlertStarted();
+        await alertGate;
+        return {
+          status: 'succeeded',
+          external_reference: `fake:sales:${effect.effect_key}`,
+        };
+      },
+    },
+  };
+  const store = new InMemoryEffectStore();
+  const initialAlert = initialPlan.effects.find(
+    (effect) => effect.effect_type === 'sales.hot_alert.create_once',
+  );
+  const changedAlert = changedPlan.effects.find(
+    (effect) => effect.effect_type === 'sales.hot_alert.create_once',
+  );
+
+  const initialExecution = executeActionPlan(initialPlan, { store, adapters });
+  await alertStarted;
+  const concurrentChanged = await executeActionPlan(changedPlan, {
+    store,
+    adapters,
+  });
+  releaseAlert();
+  await initialExecution;
+  const resumedChanged = await executeActionPlan(changedPlan, { store, adapters });
+
+  const alertRecord = await store.get(initialAlert.effect_key);
+  assert.equal(concurrentChanged.execution_status, 'in_progress');
+  assert.equal(resumedChanged.execution_status, 'succeeded');
+  assert.equal(salesInvocations.length, 1);
+  assert.equal(alertRecord.status, 'succeeded');
+  assert.equal(
+    alertRecord.applied_state_hash,
+    createDesiredStateHash(initialAlert),
+  );
+  assert.equal(
+    alertRecord.desired_state_hash,
+    createDesiredStateHash(changedAlert),
+  );
+  assert.notEqual(
+    alertRecord.applied_state_hash,
+    alertRecord.desired_state_hash,
+  );
+  assert.equal(
+    resumedChanged.effects.find(
+      (effect) => effect.effect_type === 'sales.hot_alert.create_once',
+    ).execution_action,
+    'suppressed_create_once',
+  );
 });
 
 test('unchanged upsert is suppressed but changed desired state re-executes', async () => {

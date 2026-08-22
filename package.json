@@ -4,16 +4,22 @@
   "private": true,
   "description": "Lead qualification pipeline for NexoFlow Automation.",
   "scripts": {
+    "db:postgres:status": "docker compose -f compose.postgres.yml ps",
+    "db:postgres:up": "docker compose -f compose.postgres.yml up -d postgres",
+    "db:migrate:postgres": "node --env-file-if-exists=.env scripts/postgres-migrate.js",
     "demo": "node scripts/demo.js",
     "demo:effects": "node scripts/effect-executor-demo.js",
+    "demo:postgres": "node --env-file-if-exists=.env scripts/postgres-effect-demo.js",
     "eval:ollama": "node --env-file=.env scripts/ollama-evaluation.js",
     "test": "node --test",
+    "test:postgres": "node --env-file-if-exists=.env --test tests/integration/postgres-effect-store.integration.js",
     "test:openai": "node --env-file=.env scripts/openai-integration.js",
     "test:ollama": "node --env-file=.env scripts/ollama-integration.js"
   },
   "dependencies": {
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
-    "openai": "7.5.0"
+    "openai": "7.5.0",
+    "pg": "8.23.0"
   }
 }

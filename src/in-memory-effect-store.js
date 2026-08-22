@@ -86,6 +86,7 @@ class InMemoryEffectStore {
       return publicRecord(existing);
     }
     if (existing.status === 'succeeded' && existing.operation === 'create_once') {
+      existing.desired_state_hash = desiredStateHash;
       return publicRecord(existing);
     }
 
@@ -173,6 +174,7 @@ class InMemoryEffectStore {
       record.pending_desired_state_hash = null;
     }
     record.status =
+      record.operation === 'create_once' ||
       record.applied_state_hash === record.desired_state_hash
         ? 'succeeded'
         : 'planned';

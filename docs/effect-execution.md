@@ -2,11 +2,14 @@
 
 ## Scope and guarantee
 
-Block 2 executes a validated `ActionPlan` through fake adapters and an
-in-memory effect store. It performs no network request and does not implement a
-durable ledger, scheduled retry, background worker, or distributed rollback.
+Block 2 executes a validated `ActionPlan` through fake adapters and a replaceable
+effect store. `InMemoryEffectStore` remains the fast unit-test implementation;
+Sprint 2 Part 1 additionally provides the opt-in durable `PostgresEffectStore`.
+Neither path performs a real commercial network effect or implements scheduled
+retry, background workers, or distributed rollback.
 
-**Process-scoped in-memory idempotency; not durable idempotency.**
+For `InMemoryEffectStore`: **Process-scoped in-memory idempotency; not durable
+idempotency.**
 
 This design suppresses duplicate work only while the same store instance is
 alive. A restart or a new `InMemoryEffectStore` deliberately loses all history.
@@ -94,7 +97,8 @@ executing -> failed_retryable
 executing -> failed_terminal
 planned / blocked / failed_retryable -> blocked (dependency unavailable)
 succeeded upsert -> planned (desired state changed)
-executing -> planned (a newer desired state arrived before completion)
+executing upsert -> planned (a newer desired state arrived before completion)
+executing create_once -> succeeded (successful call is irreversible)
 ```
 
 A succeeded `create_once` is always suppressed in that store. An unchanged
@@ -111,10 +115,14 @@ Changed desired state is handled explicitly by current state:
 | `blocked` | records the new hash, remains `blocked`, and may be claimed when dependencies succeed |
 | `failed_retryable` | records the new hash and may be claimed by an explicit retry |
 | `failed_terminal` | records the new hash but remains terminal and cannot be claimed automatically |
-| `executing` | records the new hash as pending; completion is credited only to the claim-bound old hash |
+| `executing` upsert | records the new hash as pending; completion is credited only to the claim-bound old hash and the new hash returns to `planned` |
+| `executing` create-once | records the new hash as pending; a successful old claim remains `succeeded` and no later claim may execute |
 
 A succeeded `create_once` remains suppressed even if a later plan presents a
-different payload.
+different payload. The latest observed hash remains in `desired_state_hash` for
+audit, while `applied_state_hash` remains the hash actually delivered by the
+single successful adapter call. Their intentional difference never reopens the
+effect and never represents the later payload as externally applied.
 
 ## Desired state and concurrency
 
@@ -135,12 +143,16 @@ follow-up identity from `normal` to `urgent`. The store distinguishes:
 
 Claims are assigned synchronously before the async method yields, which avoids
 two adapter calls for the same key within one Node.js process. Completion is
-credited only to the hash bound to that claim. If a different desired state
-arrives concurrently, it remains `planned` after the old call completes; it is
-never falsely marked applied and requires an explicit later execution.
+credited only to the hash bound to that claim. For an upsert, a different desired
+state arriving concurrently remains `planned` after the old call completes and
+requires an explicit later execution. For `create_once`, the first successful
+call is irreversible: the newer desired hash is retained only as observed state,
+is not marked applied, and remains permanently suppressed.
 
 This is not a distributed lock. Multiple processes or a process restart can
-execute the same effect.
+execute the same effect when using `InMemoryEffectStore`. The PostgreSQL store
+uses transactional row locks, durable tokens, and leases for cross-process
+claims; see `postgres-effect-store.md` for its guarantees and exactly-once gap.
 
 ## Dependencies, failures, and partial progress
 

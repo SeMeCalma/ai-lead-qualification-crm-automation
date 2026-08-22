@@ -8,9 +8,10 @@ them for later CRM and communication workflows.
 
 Sprint 0 provides the complete local fixture-based qualification pipeline.
 Sprint 1 adds isolated, opt-in OpenAI and local Ollama providers using Structured
-Outputs. Normal tests and the demo use mocks or fixtures and make no model or
-external calls. HubSpot, Slack, Gmail, n8n, databases, and other integrations
-remain out of scope.
+Outputs. Sprint 2 Part 1 adds an optional durable PostgreSQL effect ledger for
+local Docker-based testing. Normal tests and default demos use mocks or fixtures
+and make no model or external calls. HubSpot, Slack, Gmail, n8n, and real
+commercial integrations remain out of scope.
 
 The Ollama path has completed a real local end-to-end test. The OpenAI path is
 implemented and reached the Responses API, but its authorized real test was
@@ -32,6 +33,7 @@ Current deliverables:
 - deterministic effect identities and an explicit CRM-safe payload boundary;
 - local dependency-aware effect execution with fake adapters;
 - process-scoped in-memory duplicate suppression and retry state;
+- optional durable PostgreSQL claims, leases, retries, and duplicate suppression;
 - automated tests for every scoring threshold and category boundary;
 - safe environment-variable templates with local secrets excluded from Git;
 - isolated provider adapters and opt-in integration/evaluation commands.
@@ -45,6 +47,9 @@ Current deliverables:
 |-- .gitignore
 |-- package.json
 |-- package-lock.json
+|-- compose.postgres.yml
+|-- migrations/
+|   `-- 001_create_effect_ledger.sql
 |-- assets/
 |   |-- demo/
 |   `-- screenshots/
@@ -57,6 +62,7 @@ Current deliverables:
 |   |-- normalized-lead-contract.md
 |   |-- ollama-integration.md
 |   |-- openai-integration.md
+|   |-- postgres-effect-store.md
 |   `-- scoring.md
 |-- examples/
 |   |-- lead-cold.json
@@ -86,6 +92,9 @@ Current deliverables:
 |   |-- fake-effect-adapters.js
 |   |-- in-memory-effect-store.js
 |   |-- pipeline.js
+|   |-- postgres-config.js
+|   |-- postgres-effect-store.js
+|   |-- postgres-migrations.js
 |   |-- providers/
 |   |   |-- ollama-provider.js
 |   |   |-- ollama-schema.js
@@ -99,7 +108,9 @@ Current deliverables:
 |   |-- effect-executor-demo.js
 |   |-- ollama-evaluation.js
 |   |-- ollama-integration.js
-|   `-- openai-integration.js
+|   |-- openai-integration.js
+|   |-- postgres-effect-demo.js
+|   `-- postgres-migrate.js
 |-- tests/
 |   |-- fixtures/ai/
 |   |-- fixtures/leads/
@@ -118,10 +129,13 @@ Current deliverables:
 |   |-- ollama-schema.test.js
 |   |-- ollama-evaluation.test.js
 |   |-- pipeline.test.js
+|   |-- postgres-config.test.js
 |   |-- prompts.test.js
 |   |-- schema-parity.test.js
 |   |-- scoring-cases.json
-|   `-- scoring.test.js
+|   |-- scoring.test.js
+|   `-- integration/
+|       `-- postgres-effect-store.integration.js
 `-- workflows/
 ```
 
@@ -151,6 +165,21 @@ npm run demo:effects
 
 It uses only the pure planner, an in-memory store, and fake adapters. It makes no
 network or model calls and prints no PII or effect payloads.
+
+The durable PostgreSQL path is opt-in and requires only the local Compose
+service:
+
+```powershell
+npm run db:postgres:up
+npm run test:postgres
+npm run demo:postgres
+```
+
+`npm test` never connects to PostgreSQL. The durable demo executes with fake
+adapters, recreates the Node pool/store, and demonstrates that the second
+process observes and suppresses the first process's successes. PostgreSQL does
+not provide exactly-once delivery across the external-provider crash window.
+See `docs/postgres-effect-store.md`.
 
 The real provider test is intentionally separate and must never be included in
 `npm test`:
@@ -201,10 +230,12 @@ The local action planner can only consume the final application qualification.
 Its plan may be executed by the local executor through fake CRM and sales-alert
 adapters. No real CRM, notification, email, or network operation exists.
 
-**Process-scoped in-memory idempotency; not durable idempotency.** A new store
-or process loses history, and the project does not claim exactly-once delivery.
-See `docs/effect-execution.md`.
+The in-memory store provides process-scoped duplicate suppression only. The
+optional PostgreSQL store provides a durable ledger and cross-process atomic
+claims, but the project still does not claim exactly-once external delivery.
+See `docs/effect-execution.md` and `docs/postgres-effect-store.md`.
 
 `ajv` and `ajv-formats` validate the versioned Draft 2020-12 schemas locally.
 The official `openai` SDK is used only behind its isolated opt-in provider. The
-Ollama adapter uses Node's native `fetch` and adds no dependency.
+Ollama adapter uses Node's native `fetch` and adds no dependency. Durable effect
+storage uses pinned `pg` with explicit SQL and no ORM.

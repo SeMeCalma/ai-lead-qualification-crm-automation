@@ -18,3 +18,19 @@ test('local effect demo is explicit and requires no environment file', () => {
     'node scripts/effect-executor-demo.js',
   );
 });
+
+test('PostgreSQL execution remains opt-in and separate from unit tests', () => {
+  assert.equal(packageJson.scripts.test, 'node --test');
+  assert.match(
+    packageJson.scripts['test:postgres'],
+    /postgres-effect-store\.integration\.js/,
+  );
+  assert.match(
+    packageJson.scripts['test:postgres'],
+    /--env-file-if-exists=\.env/,
+  );
+  assert.equal(
+    packageJson.scripts['db:postgres:up'],
+    'docker compose -f compose.postgres.yml up -d postgres',
+  );
+});
