@@ -1,0 +1,31 @@
+const Ajv2020 = require('ajv/dist/2020');
+const addFormats = require('ajv-formats');
+
+const aiOutputSchema = require('../schemas/ai-output.schema.json');
+const leadInputSchema = require('../schemas/lead-input.schema.json');
+const normalizedLeadSchema = require('../schemas/normalized-lead.schema.json');
+
+const ajv = new Ajv2020({ allErrors: true, strict: true });
+addFormats(ajv, { mode: 'full' });
+
+const validators = Object.freeze({
+  aiOutput: ajv.compile(aiOutputSchema),
+  leadInput: ajv.compile(leadInputSchema),
+  normalizedLead: ajv.compile(normalizedLeadSchema),
+});
+
+function runSchemaValidator(validator, value) {
+  const valid = validator(value);
+  return {
+    valid,
+    errors: valid ? [] : validator.errors.map((error) => ({ ...error })),
+  };
+}
+
+module.exports = {
+  aiOutputSchema,
+  validateAiOutputSchema: (value) => runSchemaValidator(validators.aiOutput, value),
+  validateLeadInputSchema: (value) => runSchemaValidator(validators.leadInput, value),
+  validateNormalizedLeadSchema: (value) =>
+    runSchemaValidator(validators.normalizedLead, value),
+};

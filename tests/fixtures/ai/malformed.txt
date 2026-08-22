@@ -1,0 +1,1 @@
+{"purchase_intent": 5, "problem_fit": 4, "clarity": 2,

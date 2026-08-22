@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nexoflow.example/schemas/ai-output.schema.json",
+  "title": "NexoFlow AI evaluation output",
+  "description": "Contract for the simulated future AI evaluation before confidence policy is applied.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "purchase_intent": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10
+    },
+    "problem_fit": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 8
+    },
+    "clarity": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4
+    },
+    "urgency_evidence": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "rationale": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500,
+      "pattern": "\\S"
+    }
+  },
+  "required": [
+    "purchase_intent",
+    "problem_fit",
+    "clarity",
+    "urgency_evidence",
+    "confidence",
+    "rationale"
+  ]
+}

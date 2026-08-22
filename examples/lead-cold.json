@@ -1,0 +1,23 @@
+{
+  "external_lead_id": "lead_demo_cold_001",
+  "source": "demo",
+  "submitted_at": "2026-08-22T15:30:00-05:00",
+  "first_name": "Sofía",
+  "last_name": "Méndez",
+  "email": "sofia@lumenstudio.example",
+  "company_name": "Lumen Studio",
+  "company_size": "1-10",
+  "website": "https://lumenstudio.example",
+  "country": "CO",
+  "service_interest": "other",
+  "budget_usd": 0,
+  "monthly_leads": 12,
+  "timeframe": "exploring",
+  "decision_role": "researcher",
+  "current_crm": "none",
+  "current_automation_tool": "none",
+  "message": "Estamos explorando opciones generales de automatización para el futuro.",
+  "preferred_language": "es",
+  "consent_to_contact": true
+}
+

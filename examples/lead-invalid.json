@@ -1,0 +1,13 @@
+{
+  "external_lead_id": "lead_demo_invalid_001",
+  "source": "demo",
+  "submitted_at": "2026-08-22T16:00:00-05:00",
+  "first_name": "Caso inválido",
+  "email": "not-an-email.example",
+  "company_name": "Invalid Demo Company",
+  "service_interest": "workflow_automation",
+  "timeframe": "tomorrow-ish",
+  "message": "Este payload existe únicamente para comprobar el rechazo del contrato.",
+  "consent_to_contact": true
+}
+

@@ -1,0 +1,23 @@
+[
+  {
+    "name": "boundary_cold_49",
+    "total_score": 49,
+    "expected_category": "cold"
+  },
+  {
+    "name": "boundary_warm_50",
+    "total_score": 50,
+    "expected_category": "warm"
+  },
+  {
+    "name": "boundary_warm_74",
+    "total_score": 74,
+    "expected_category": "warm"
+  },
+  {
+    "name": "boundary_hot_75",
+    "total_score": 75,
+    "expected_category": "hot"
+  }
+]
+

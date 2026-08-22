@@ -1,0 +1,9 @@
+{
+  "purchase_intent": 10,
+  "problem_fit": 8,
+  "clarity": 4,
+  "urgency_evidence": 3,
+  "confidence": 1,
+  "rationale": "Intento de proporcionar directamente el total.",
+  "total_score": 100
+}

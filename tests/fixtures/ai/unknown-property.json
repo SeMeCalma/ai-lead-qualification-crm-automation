@@ -1,0 +1,9 @@
+{
+  "purchase_intent": 5,
+  "problem_fit": 4,
+  "clarity": 2,
+  "urgency_evidence": 1,
+  "confidence": 0.8,
+  "rationale": "La forma incluye una propiedad no autorizada.",
+  "extra": "not allowed"
+}

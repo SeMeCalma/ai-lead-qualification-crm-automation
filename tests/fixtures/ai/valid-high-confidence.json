@@ -1,0 +1,8 @@
+{
+  "purchase_intent": 10,
+  "problem_fit": 8,
+  "clarity": 4,
+  "urgency_evidence": 3,
+  "confidence": 0.95,
+  "rationale": "El mensaje presenta una necesidad concreta, un alcance claro y señales explícitas de urgencia."
+}

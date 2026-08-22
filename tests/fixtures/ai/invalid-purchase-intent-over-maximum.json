@@ -1,0 +1,9 @@
+{
+  "purchase_intent": 11,
+  "problem_fit": 6,
+  "clarity": 3,
+  "urgency_evidence": 2,
+  "confidence": 0.9,
+  "rationale": "Intención fuera del rango permitido."
+}
+

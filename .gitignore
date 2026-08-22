@@ -1,0 +1,25 @@
+# Secrets and local environment overrides
+.env
+.env.*
+!.env.example
+
+# Runtime and dependency artifacts
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Test, coverage, and temporary output
+.pytest_cache/
+coverage/
+.coverage
+tmp/
+*.log
+
+# Editor and operating-system files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+

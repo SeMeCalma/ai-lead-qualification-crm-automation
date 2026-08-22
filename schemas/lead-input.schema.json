@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nexoflow.example/schemas/lead-input.schema.json",
+  "title": "NexoFlow inbound lead",
+  "description": "Public input contract for a synthetic B2B lead before normalization.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "external_lead_id": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Optional in source data; assigned once by ingestion before normalization."
+    },
+    "source": {
+      "type": "string",
+      "enum": ["website", "api", "manual", "demo"]
+    },
+    "submitted_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Optional at ingress; generated during normalization when absent."
+    },
+    "first_name": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "last_name": {
+      "type": "string"
+    },
+    "email": {
+      "type": "string",
+      "format": "email"
+    },
+    "phone": {
+      "type": "string"
+    },
+    "company_name": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "company_size": {
+      "type": "string",
+      "enum": ["1-10", "11-50", "51-200", "201+", "unknown"]
+    },
+    "website": {
+      "type": "string",
+      "format": "uri"
+    },
+    "country": {
+      "type": "string"
+    },
+    "service_interest": {
+      "type": "string",
+      "enum": [
+        "workflow_automation",
+        "crm_integration",
+        "ai_automation",
+        "other"
+      ]
+    },
+    "budget_usd": {
+      "type": "number",
+      "minimum": 0
+    },
+    "monthly_leads": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "timeframe": {
+      "type": "string",
+      "enum": ["immediate", "30_days", "90_days", "exploring"]
+    },
+    "decision_role": {
+      "type": "string",
+      "enum": ["decision_maker", "influencer", "researcher", "unknown"]
+    },
+    "current_crm": {
+      "type": "string"
+    },
+    "current_automation_tool": {
+      "type": "string"
+    },
+    "message": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "preferred_language": {
+      "type": "string",
+      "enum": ["es", "en"]
+    },
+    "consent_to_contact": {
+      "type": "boolean"
+    },
+    "utm_source": {
+      "type": "string"
+    },
+    "utm_campaign": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "source",
+    "first_name",
+    "email",
+    "company_name",
+    "service_interest",
+    "timeframe",
+    "message",
+    "consent_to_contact"
+  ]
+}
