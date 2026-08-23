@@ -308,7 +308,21 @@ class PostgresEffectStore {
           WHERE effect_key = $1`,
         [effectKey, executionToken, expectedDesiredStateHash, leaseExpiresAt, now],
       );
-      return { decision: 'execute', execution_token: executionToken };
+      const dependencyResults = dependencyRequirements.flatMap((requirement) => {
+        const dependency = records.get(requirement.effect_key);
+        return typeof dependency?.external_reference === 'string' &&
+          SAFE_EXTERNAL_REFERENCE_PATTERN.test(dependency.external_reference)
+          ? [{
+              effect_type: dependency.effect_type,
+              external_reference: dependency.external_reference,
+            }]
+          : [];
+      });
+      return {
+        decision: 'execute',
+        execution_token: executionToken,
+        dependency_results: dependencyResults,
+      };
     });
   }
 

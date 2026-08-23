@@ -872,3 +872,226 @@ test('changed desired state after terminal failure is recorded but not claimed',
   assert.equal(terminalClaim.decision, 'terminal');
   assert.equal((await store.get(effect.effect_key)).attempt_count, 1);
 });
+
+test('adapter receives only sanitized successful dependency results', async () => {
+  const plan = planFixture('lead-hot.json');
+  const store = new InMemoryEffectStore();
+  const observed = [];
+  const adapters = {
+    crm: {
+      async execute(effect) {
+        const object = {
+          'crm.lead.upsert': 'contacts',
+          'crm.opportunity.upsert': 'deals',
+          'crm.follow_up.upsert': 'tasks',
+        }[effect.effect_type];
+        return {
+          status: 'succeeded',
+          external_reference: `hubspot:${object}:12345`,
+        };
+      },
+    },
+    sales: {
+      async execute(_effect, context) {
+        observed.push(structuredClone(context));
+        return {
+          status: 'succeeded',
+          external_reference: 'slack:messages:C12345678:1234567890.123456',
+        };
+      },
+    },
+  };
+
+  await executeActionPlan(plan, { store, adapters });
+
+  assert.deepEqual(observed[0].dependency_results, [
+    {
+      effect_type: 'crm.lead.upsert',
+      external_reference: 'hubspot:contacts:12345',
+    },
+    {
+      effect_type: 'crm.opportunity.upsert',
+      external_reference: 'hubspot:deals:12345',
+    },
+    {
+      effect_type: 'crm.follow_up.upsert',
+      external_reference: 'hubspot:tasks:12345',
+    },
+  ]);
+  for (const result of observed[0].dependency_results) {
+    assert.deepEqual(Object.keys(result).sort(), [
+      'effect_type',
+      'external_reference',
+    ]);
+  }
+});
+
+test('unsafe dependency references are omitted from adapter context', async () => {
+  const plan = planFixture('lead-hot.json');
+  const store = new InMemoryEffectStore();
+  let alertContext;
+  const adapters = {
+    crm: {
+      async execute(effect) {
+        return {
+          status: 'succeeded',
+          external_reference:
+            effect.effect_type === 'crm.lead.upsert'
+              ? 'unsafe reference with spaces and secret'
+              : `hubspot:${effect.effect_type}:123`,
+        };
+      },
+    },
+    sales: {
+      async execute(_effect, context) {
+        alertContext = context;
+        return { status: 'succeeded', external_reference: null };
+      },
+    },
+  };
+
+  await executeActionPlan(plan, { store, adapters });
+
+  assert.equal(alertContext.dependency_results.length, 2);
+  assert.equal(JSON.stringify(alertContext).includes('secret'), false);
+});
+
+test('dependency context uses the atomic claim snapshot after dependency state changes', async () => {
+  const plan = planFixture('lead-hot.json');
+  const backingStore = new InMemoryEffectStore();
+  const leadEffect = plan.effects[0];
+  const changedLeadEffect = structuredClone(leadEffect);
+  changedLeadEffect.payload.phone = '+1-202-555-0198';
+  let alertContext;
+
+  const store = {
+    prepare: (...args) => backingStore.prepare(...args),
+    get: (...args) => backingStore.get(...args),
+    markSucceeded: (...args) => backingStore.markSucceeded(...args),
+    markFailed: (...args) => backingStore.markFailed(...args),
+    markBlocked: (...args) => backingStore.markBlocked(...args),
+    async claim(...args) {
+      const claim = await backingStore.claim(...args);
+      if (
+        args[0] === plan.effects[3].effect_key &&
+        claim.decision === 'execute'
+      ) {
+        assert.deepEqual(Object.keys(claim).sort(), [
+          'decision',
+          'dependency_results',
+          'execution_token',
+        ]);
+        for (const dependency of claim.dependency_results) {
+          assert.deepEqual(Object.keys(dependency).sort(), [
+            'effect_type',
+            'external_reference',
+          ]);
+        }
+        await backingStore.prepare(
+          changedLeadEffect,
+          createDesiredStateHash(changedLeadEffect),
+        );
+        assert.equal(
+          (await backingStore.get(leadEffect.effect_key)).status,
+          'planned',
+        );
+      }
+      return claim;
+    },
+  };
+  const adapters = {
+    crm: {
+      async execute(effect) {
+        const object = {
+          'crm.lead.upsert': 'contacts',
+          'crm.opportunity.upsert': 'deals',
+          'crm.follow_up.upsert': 'tasks',
+        }[effect.effect_type];
+        return {
+          status: 'succeeded',
+          external_reference: `hubspot:${object}:12345`,
+        };
+      },
+    },
+    sales: {
+      async execute(_effect, context) {
+        alertContext = structuredClone(context);
+        return {
+          status: 'succeeded',
+          external_reference: 'slack:messages:C12345678:1234567890.123456',
+        };
+      },
+    },
+  };
+
+  await executeActionPlan(plan, { store, adapters });
+
+  assert.deepEqual(alertContext.dependency_results, [
+    {
+      effect_type: 'crm.lead.upsert',
+      external_reference: 'hubspot:contacts:12345',
+    },
+    {
+      effect_type: 'crm.opportunity.upsert',
+      external_reference: 'hubspot:deals:12345',
+    },
+    {
+      effect_type: 'crm.follow_up.upsert',
+      external_reference: 'hubspot:tasks:12345',
+    },
+  ]);
+});
+
+test('hostile claim snapshots fail closed without leaking or invoking accessors', async () => {
+  const plan = planFixture('lead-hot.json');
+  const backingStore = new InMemoryEffectStore();
+  let accessorInvoked = false;
+  let alertContext;
+  const hostileResult = { effect_type: 'crm.lead.upsert' };
+  Object.defineProperty(hostileResult, 'external_reference', {
+    enumerable: true,
+    get() {
+      accessorInvoked = true;
+      throw new Error('simulated-secret-provider-body');
+    },
+  });
+  const store = {
+    prepare: (...args) => backingStore.prepare(...args),
+    get: (...args) => backingStore.get(...args),
+    markSucceeded: (...args) => backingStore.markSucceeded(...args),
+    markFailed: (...args) => backingStore.markFailed(...args),
+    markBlocked: (...args) => backingStore.markBlocked(...args),
+    async claim(...args) {
+      const claim = await backingStore.claim(...args);
+      if (
+        args[0] === plan.effects[3].effect_key &&
+        claim.decision === 'execute'
+      ) {
+        claim.dependency_results = [hostileResult];
+      }
+      return claim;
+    },
+  };
+  const adapters = {
+    crm: {
+      async execute(effect) {
+        return {
+          status: 'succeeded',
+          external_reference: `hubspot:${effect.effect_type}:123`,
+        };
+      },
+    },
+    sales: {
+      async execute(_effect, context) {
+        alertContext = context;
+        return { status: 'succeeded', external_reference: null };
+      },
+    },
+  };
+
+  await executeActionPlan(plan, { store, adapters });
+
+  assert.equal(accessorInvoked, false);
+  assert.deepEqual(alertContext.dependency_results, []);
+  assert.equal(JSON.stringify(alertContext).includes('secret'), false);
+});

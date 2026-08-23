@@ -5,8 +5,9 @@
 Block 2 executes a validated `ActionPlan` through fake adapters and a replaceable
 effect store. `InMemoryEffectStore` remains the fast unit-test implementation;
 Sprint 2 Part 1 additionally provides the opt-in durable `PostgresEffectStore`.
-Neither path performs a real commercial network effect or implements scheduled
-retry, background workers, or distributed rollback.
+Sprint 2 Part 2 adds a separately authorized HubSpot CRM adapter; default demos
+and tests continue to use fake adapters. No path implements scheduled retry,
+background workers, or distributed rollback.
 
 For `InMemoryEffectStore`: **Process-scoped in-memory idempotency; not durable
 idempotency.**
@@ -64,6 +65,7 @@ can replace the in-memory implementation without changing execution policy:
 prepare(effect, desiredStateHash)
 get(effectKey)
 claim(effectKey, dependencyRequirements, expectedDesiredStateHash)
+  -> { decision, execution_token, dependency_results }
 markSucceeded(effectKey, executionToken, externalReference)
 markFailed(effectKey, executionToken, sanitizedFailure)
 markBlocked(effectKey, blockedBy)
@@ -114,7 +116,7 @@ Changed desired state is handled explicitly by current state:
 | `succeeded` upsert | records the new hash and moves to `planned` |
 | `blocked` | records the new hash, remains `blocked`, and may be claimed when dependencies succeed |
 | `failed_retryable` | records the new hash and may be claimed by an explicit retry |
-| `failed_terminal` | records the new hash but remains terminal and cannot be claimed automatically |
+| `failed_terminal` | records the new hash and cannot be claimed automatically; only the separate audited PostgreSQL administrative recovery primitive may return one exact effect to `planned` |
 | `executing` upsert | records the new hash as pending; completion is credited only to the claim-bound old hash and the new hash returns to `planned` |
 | `executing` create-once | records the new hash as pending; a successful old claim remains `succeeded` and no later claim may execute |
 
@@ -160,6 +162,11 @@ An effect can be claimed only when every dependency is `succeeded`. For upsert
 dependencies, the applied hash must also equal the state required by the
 current plan. Otherwise the effect becomes `blocked`. The HOT alert therefore
 runs only after lead, opportunity, and follow-up CRM effects succeed.
+
+On a successful claim, the store captures sanitized dependency references from
+that same atomic observation. The claim exposes only `effect_type` and
+`external_reference` pairs. The executor validates this `dependency_results`
+snapshot and passes it to the adapter without a second dependency read.
 
 Successful effects remain recorded when a later effect fails. There is no
 rollback. A later execution resumes pending, blocked, or retryable work and

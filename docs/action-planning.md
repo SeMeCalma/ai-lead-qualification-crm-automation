@@ -119,9 +119,9 @@ category and records `ai_policy_status: provider_error` in the CRM lead payload.
 | `crm.follow_up.upsert` | `upsert` |
 | `sales.hot_alert.create_once` | `create_once` |
 
-The catalog does not contain provider names. A future CRM adapter may translate
-the CRM actions to HubSpot or another provider, but it cannot add actions or
-decide priority.
+The catalog does not contain provider names. The HubSpot CRM adapter translates
+the CRM actions behind the neutral executor interface, but it cannot add actions
+or decide priority; another CRM could implement the same interface later.
 
 ## Effect identity
 

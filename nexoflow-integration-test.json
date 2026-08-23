@@ -1,0 +1,10 @@
+{
+  "accountName": "nexoflow-integration-test",
+  "description": "Test account for NexoFlow lead qualification CRM automation",
+  "marketingLevel": "ENTERPRISE",
+  "opsLevel": "ENTERPRISE",
+  "serviceLevel": "ENTERPRISE",
+  "salesLevel": "ENTERPRISE",
+  "contentLevel": "ENTERPRISE",
+  "commerceLevel": "ENTERPRISE"
+}

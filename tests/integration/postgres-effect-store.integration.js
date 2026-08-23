@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { after, before, beforeEach, test } = require('node:test');
@@ -18,6 +19,10 @@ const { normalizeLead } = require('../../src/lead-input');
 const { qualifyLead } = require('../../src/pipeline');
 const { assertLocalTestDatabaseUrl } = require('../../src/postgres-config');
 const { runPostgresMigrations } = require('../../src/postgres-migrations');
+const {
+  PostgresEffectRecovery,
+  RECOVERY_REASON_CODES,
+} = require('../../src/postgres-effect-recovery');
 const { PostgresEffectStore } = require('../../src/postgres-effect-store');
 
 const root = path.join(__dirname, '..', '..');
@@ -68,7 +73,33 @@ function invocationCount(adapters, effectType) {
   ).length;
 }
 
+const recoveryKey = (seed) =>
+  `recovery:v1:${createHash('sha256').update(seed, 'utf8').digest('hex')}`;
+
+async function createTerminalEffect({
+  externalLeadId,
+  internalErrorCode = 'hubspot_bad_request',
+} = {}) {
+  const rawLead = readJson('examples/lead-cold.json');
+  rawLead.external_lead_id = externalLeadId;
+  const plan = planCommercialActions(
+    normalizeLead(rawLead),
+    qualifyLead(rawLead, aiOutput()),
+  );
+  const effect = plan.effects[0];
+  const desiredStateHash = createDesiredStateHash(effect);
+  const store = new PostgresEffectStore({ pool });
+  await store.prepare(effect, desiredStateHash);
+  const claim = await store.claim(effect.effect_key, [], desiredStateHash);
+  await store.markFailed(effect.effect_key, claim.execution_token, {
+    retryable: false,
+    internal_error_code: internalErrorCode,
+  });
+  return { desiredStateHash, effect, plan, store };
+}
+
 async function resetDatabase() {
+  await pool.query('DROP TABLE IF EXISTS effect_recovery_events');
   await pool.query('DROP TABLE IF EXISTS effect_ledger');
   await pool.query('DROP TABLE IF EXISTS schema_migrations');
 }
@@ -79,7 +110,7 @@ before(async () => {
 });
 
 beforeEach(async () => {
-  await pool.query('TRUNCATE effect_ledger');
+  await pool.query('TRUNCATE effect_recovery_events, effect_ledger');
 });
 
 after(async () => {
@@ -90,15 +121,142 @@ test('migration initializes an empty database reproducibly', async () => {
   const appliedAgain = await runPostgresMigrations(pool);
   const tables = await pool.query(
     `SELECT tablename FROM pg_tables
-      WHERE schemaname = 'public' AND tablename IN ('effect_ledger', 'schema_migrations')
+      WHERE schemaname = 'public' AND tablename IN (
+        'effect_ledger', 'effect_recovery_events', 'schema_migrations'
+      )
       ORDER BY tablename`,
   );
 
   assert.deepEqual(appliedAgain, []);
   assert.deepEqual(
     tables.rows.map((row) => row.tablename),
-    ['effect_ledger', 'schema_migrations'],
+    ['effect_ledger', 'effect_recovery_events', 'schema_migrations'],
   );
+});
+
+test('migration upgrades an intact 001-only database to 002 exactly once', async () => {
+  const databaseName = `sprint2_upgrade_${process.pid}_test`;
+  assert.match(databaseName, /^[a-z0-9_]+_test$/);
+  const adminUrl = new URL(connectionString);
+  adminUrl.pathname = '/postgres';
+  const upgradeUrl = new URL(connectionString);
+  upgradeUrl.pathname = `/${databaseName}`;
+  assertLocalTestDatabaseUrl(upgradeUrl.toString());
+
+  const adminPool = new Pool({
+    connectionString: adminUrl.toString(),
+    max: 1,
+    connectionTimeoutMillis: 5000,
+  });
+  let upgradePool;
+  try {
+    await adminPool.query(`CREATE DATABASE "${databaseName}"`);
+    upgradePool = new Pool({
+      connectionString: upgradeUrl.toString(),
+      max: 2,
+      connectionTimeoutMillis: 5000,
+    });
+
+    const migration001 = '001_create_effect_ledger.sql';
+    const migration002 = '002_create_effect_recovery_events.sql';
+    const sql001 = fs.readFileSync(
+      path.join(root, 'migrations', migration001),
+      'utf8',
+    );
+    const checksum001 = createHash('sha256').update(sql001, 'utf8').digest('hex');
+    const sql002 = fs.readFileSync(
+      path.join(root, 'migrations', migration002),
+      'utf8',
+    );
+    const checksum002 = createHash('sha256').update(sql002, 'utf8').digest('hex');
+
+    const client = await upgradePool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`
+        CREATE TABLE schema_migrations (
+          version text PRIMARY KEY,
+          checksum text NOT NULL CHECK (checksum ~ '^[a-f0-9]{64}$'),
+          applied_at timestamptz NOT NULL DEFAULT clock_timestamp()
+        )
+      `);
+      await client.query(sql001);
+      await client.query(
+        'INSERT INTO schema_migrations (version, checksum) VALUES ($1, $2)',
+        [migration001, checksum001],
+      );
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+
+    const plan = planFixture('lead-cold.json');
+    const effect = plan.effects[0];
+    const desiredStateHash = createDesiredStateHash(effect);
+    const upgradeStore = new PostgresEffectStore({ pool: upgradePool });
+    const before = await upgradeStore.prepare(effect, desiredStateHash);
+    assert.equal(before.status, 'planned');
+    assert.deepEqual(
+      (
+        await upgradePool.query(
+          'SELECT version, checksum FROM schema_migrations ORDER BY version',
+        )
+      ).rows,
+      [{ version: migration001, checksum: checksum001 }],
+    );
+
+    assert.deepEqual(await runPostgresMigrations(upgradePool), [migration002]);
+    const migrationRows = await upgradePool.query(
+      'SELECT version, checksum FROM schema_migrations ORDER BY version',
+    );
+    assert.deepEqual(migrationRows.rows, [
+      { version: migration001, checksum: checksum001 },
+      { version: migration002, checksum: checksum002 },
+    ]);
+    assert.deepEqual(await upgradeStore.get(effect.effect_key), before);
+
+    const recoveryTable = await upgradePool.query(
+      `SELECT to_regclass('public.effect_recovery_events')::text AS table_name,
+              to_regclass('public.effect_recovery_events_effect_key_idx')::text AS index_name`,
+    );
+    assert.deepEqual(recoveryTable.rows[0], {
+      table_name: 'effect_recovery_events',
+      index_name: 'effect_recovery_events_effect_key_idx',
+    });
+    const constraints = await upgradePool.query(
+      `SELECT contype FROM pg_constraint
+        WHERE conrelid = 'effect_recovery_events'::regclass
+        ORDER BY contype`,
+    );
+    assert.deepEqual(
+      [...new Set(constraints.rows.map((row) => row.contype))],
+      ['c', 'f', 'p'],
+    );
+
+    assert.deepEqual(await runPostgresMigrations(upgradePool), []);
+    const metadataCount = await upgradePool.query(
+      'SELECT count(*)::integer AS count, count(DISTINCT version)::integer AS distinct_count FROM schema_migrations',
+    );
+    assert.deepEqual(metadataCount.rows[0], { count: 2, distinct_count: 2 });
+
+    await upgradePool.query(
+      'UPDATE schema_migrations SET checksum = $2 WHERE version = $1',
+      [migration001, '0'.repeat(64)],
+    );
+    await assert.rejects(
+      runPostgresMigrations(upgradePool),
+      (error) =>
+        error instanceof TypeError &&
+        error.message === 'an applied PostgreSQL migration has changed',
+    );
+  } finally {
+    if (upgradePool) await upgradePool.end();
+    await adminPool.query(`DROP DATABASE IF EXISTS "${databaseName}"`);
+    await adminPool.end();
+  }
 });
 
 test('a partially failed migration rolls back DDL and migration records', async (t) => {
@@ -171,6 +329,32 @@ test('duplicate sequential execution is durably suppressed', async () => {
   assert.equal(second.execution_status, 'succeeded');
   assert.equal(adapters.crm.invocations.length, 3);
   assert.equal(adapters.sales.invocations.length, 1);
+});
+
+test('HOT CRM-only execution preserves the unconfigured create-once alert for recovery', async () => {
+  const plan = planFixture('lead-hot-hubspot.json');
+  const store = new PostgresEffectStore({ pool });
+  const adapters = { crm: createFakeCrmAdapter() };
+
+  const first = await executeActionPlan(plan, { store, adapters });
+  const second = await executeActionPlan(plan, { store, adapters });
+  const alert = await store.get(plan.effects[3].effect_key);
+
+  assert.deepEqual(
+    first.effects.slice(0, 3).map((effect) => effect.status),
+    ['succeeded', 'succeeded', 'succeeded'],
+  );
+  assert.equal(first.effects[3].status, 'failed_terminal');
+  assert.equal(first.effects[3].internal_error_code, 'adapter_not_configured');
+  assert.equal(alert.attempt_count, 1);
+  assert.equal(alert.applied_state_hash, null);
+  assert.equal(alert.external_reference, null);
+  assert.deepEqual(
+    second.effects.slice(0, 3).map((effect) => effect.execution_action),
+    ['suppressed_unchanged', 'suppressed_unchanged', 'suppressed_unchanged'],
+  );
+  assert.equal(second.effects[3].execution_action, 'terminal');
+  assert.equal(adapters.crm.invocations.length, 3);
 });
 
 test('independent connections cannot claim the same effect concurrently', async () => {
@@ -453,6 +637,122 @@ test('partial successes persist while downstream dependencies stay blocked', asy
   assert.equal(records['sales.hot_alert.create_once'].status, 'blocked');
 });
 
+test('executor provides the same sanitized dependency context with PostgreSQL', async () => {
+  const store = new PostgresEffectStore({ pool });
+  const plan = planFixture('lead-hot.json');
+  let observed;
+  const objectByType = {
+    'crm.lead.upsert': 'contacts',
+    'crm.opportunity.upsert': 'deals',
+    'crm.follow_up.upsert': 'tasks',
+  };
+  const adapters = {
+    crm: {
+      async execute(effect) {
+        return {
+          status: 'succeeded',
+          external_reference: `hubspot:${objectByType[effect.effect_type]}:98765`,
+        };
+      },
+    },
+    sales: {
+      async execute(_effect, context) {
+        observed = structuredClone(context.dependency_results);
+        return {
+          status: 'succeeded',
+          external_reference: 'slack:messages:C12345678:1234567890.123456',
+        };
+      },
+    },
+  };
+
+  await executeActionPlan(plan, { store, adapters });
+
+  assert.deepEqual(observed, [
+    { effect_type: 'crm.lead.upsert', external_reference: 'hubspot:contacts:98765' },
+    { effect_type: 'crm.opportunity.upsert', external_reference: 'hubspot:deals:98765' },
+    { effect_type: 'crm.follow_up.upsert', external_reference: 'hubspot:tasks:98765' },
+  ]);
+});
+
+test('PostgreSQL claim snapshot survives a concurrent dependency state change', async () => {
+  const plan = planFixture('lead-hot.json');
+  const backingStore = new PostgresEffectStore({ pool });
+  const concurrentStore = new PostgresEffectStore({ pool });
+  const leadEffect = plan.effects[0];
+  const changedLeadEffect = structuredClone(leadEffect);
+  changedLeadEffect.payload.phone = '+1-202-555-0198';
+  let observed;
+
+  const store = {
+    prepare: (...args) => backingStore.prepare(...args),
+    get: (...args) => backingStore.get(...args),
+    markSucceeded: (...args) => backingStore.markSucceeded(...args),
+    markFailed: (...args) => backingStore.markFailed(...args),
+    markBlocked: (...args) => backingStore.markBlocked(...args),
+    async claim(...args) {
+      const claim = await backingStore.claim(...args);
+      if (
+        args[0] === plan.effects[3].effect_key &&
+        claim.decision === 'execute'
+      ) {
+        assert.deepEqual(Object.keys(claim).sort(), [
+          'decision',
+          'dependency_results',
+          'execution_token',
+        ]);
+        for (const dependency of claim.dependency_results) {
+          assert.deepEqual(Object.keys(dependency).sort(), [
+            'effect_type',
+            'external_reference',
+          ]);
+        }
+        await concurrentStore.prepare(
+          changedLeadEffect,
+          createDesiredStateHash(changedLeadEffect),
+        );
+        assert.equal(
+          (await concurrentStore.get(leadEffect.effect_key)).status,
+          'planned',
+        );
+      }
+      return claim;
+    },
+  };
+  const objectByType = {
+    'crm.lead.upsert': 'contacts',
+    'crm.opportunity.upsert': 'deals',
+    'crm.follow_up.upsert': 'tasks',
+  };
+  const adapters = {
+    crm: {
+      async execute(effect) {
+        return {
+          status: 'succeeded',
+          external_reference: `hubspot:${objectByType[effect.effect_type]}:24680`,
+        };
+      },
+    },
+    sales: {
+      async execute(_effect, context) {
+        observed = structuredClone(context.dependency_results);
+        return {
+          status: 'succeeded',
+          external_reference: 'slack:messages:C12345678:1234567890.123456',
+        };
+      },
+    },
+  };
+
+  await executeActionPlan(plan, { store, adapters });
+
+  assert.deepEqual(observed, [
+    { effect_type: 'crm.lead.upsert', external_reference: 'hubspot:contacts:24680' },
+    { effect_type: 'crm.opportunity.upsert', external_reference: 'hubspot:deals:24680' },
+    { effect_type: 'crm.follow_up.upsert', external_reference: 'hubspot:tasks:24680' },
+  ]);
+});
+
 test('successful create-once remains suppressed after store recreation', async () => {
   const plan = planFixture('lead-hot.json');
   const adapters = fakeAdapters();
@@ -542,4 +842,340 @@ test('closing and recreating the store preserves ledger history', async () => {
   assert.equal(result.execution_status, 'succeeded');
   assert.equal(adapters.crm.invocations.length, 3);
   assert.equal(adapters.sales.invocations.length, 1);
+});
+
+test('administrative recovery durably audits one terminal effect and preserves identity history', async () => {
+  const { desiredStateHash, effect, store } = await createTerminalEffect({
+    externalLeadId: 'lead_recovery_success_001',
+  });
+  const before = await pool.query(
+    'SELECT * FROM effect_ledger WHERE effect_key = $1',
+    [effect.effect_key],
+  );
+  const authorization = {
+    recoveryKey: recoveryKey('successful administrative recovery'),
+    expectedAttemptCount: 1,
+    expectedDesiredStateHash: desiredStateHash,
+    expectedErrorCode: 'hubspot_bad_request',
+    reasonCode: 'implementation_fix',
+  };
+
+  const result = await new PostgresEffectRecovery({ pool })
+    .recoverFailedTerminal(effect.effect_key, authorization);
+  const after = await pool.query(
+    'SELECT * FROM effect_ledger WHERE effect_key = $1',
+    [effect.effect_key],
+  );
+  const events = await pool.query(
+    'SELECT * FROM effect_recovery_events WHERE recovery_key = $1',
+    [authorization.recoveryKey],
+  );
+
+  assert.equal(result.status, 'recovered');
+  assert.equal(after.rows[0].status, 'planned');
+  assert.equal(after.rows[0].attempt_count, 1);
+  assert.equal(after.rows[0].last_error_code, null);
+  assert.equal(after.rows[0].retryable, null);
+  for (const field of [
+    'effect_key',
+    'effect_identity_version',
+    'effect_type',
+    'operation',
+    'external_lead_id',
+    'desired_state_hash',
+    'applied_state_hash',
+    'attempt_count',
+    'created_at',
+  ]) {
+    assert.deepEqual(after.rows[0][field], before.rows[0][field], field);
+  }
+  assert.equal(events.rowCount, 1);
+  assert.equal(events.rows[0].effect_key, effect.effect_key);
+  assert.equal(events.rows[0].previous_status, 'failed_terminal');
+  assert.equal(events.rows[0].observed_attempt_count, 1);
+  assert.equal(events.rows[0].observed_desired_state_hash, desiredStateHash);
+  assert.equal(events.rows[0].observed_error_code, 'hubspot_bad_request');
+  assert.deepEqual(events.rows[0].observed_failed_at, before.rows[0].completed_at);
+  assert.equal(events.rows[0].reason_code, 'implementation_fix');
+  assert.ok(events.rows[0].recovered_at instanceof Date);
+
+  const nextClaim = await store.claim(effect.effect_key, [], desiredStateHash);
+  assert.equal(nextClaim.decision, 'execute');
+  assert.equal((await store.get(effect.effect_key)).attempt_count, 2);
+});
+
+test('replaying the exact recovery key is idempotent but reuse for another effect is rejected', async () => {
+  const first = await createTerminalEffect({
+    externalLeadId: 'lead_recovery_key_first_001',
+  });
+  const second = await createTerminalEffect({
+    externalLeadId: 'lead_recovery_key_second_001',
+  });
+  const admin = new PostgresEffectRecovery({ pool });
+  const sharedKey = recoveryKey('globally unique administrative authorization');
+  const firstAuthorization = {
+    recoveryKey: sharedKey,
+    expectedAttemptCount: 1,
+    expectedDesiredStateHash: first.desiredStateHash,
+    expectedErrorCode: 'hubspot_bad_request',
+    reasonCode: 'implementation_fix',
+  };
+
+  assert.equal(
+    (await admin.recoverFailedTerminal(first.effect.effect_key, firstAuthorization)).status,
+    'recovered',
+  );
+  assert.equal(
+    (await admin.recoverFailedTerminal(first.effect.effect_key, firstAuthorization)).status,
+    'already_applied',
+  );
+  await assert.rejects(
+    admin.recoverFailedTerminal(second.effect.effect_key, {
+      ...firstAuthorization,
+      expectedDesiredStateHash: second.desiredStateHash,
+    }),
+    (error) => error.internal_error_code === 'postgres_recovery_key_conflict',
+  );
+
+  assert.equal(
+    (await pool.query('SELECT count(*)::integer AS count FROM effect_recovery_events')).rows[0].count,
+    1,
+  );
+  assert.equal((await second.store.get(second.effect.effect_key)).status, 'failed_terminal');
+});
+
+test('administrative recovery rejects every stale or invalid authorization without partial mutation', async () => {
+  const admin = new PostgresEffectRecovery({ pool });
+  assert.deepEqual([...RECOVERY_REASON_CODES], ['configuration_fix', 'implementation_fix']);
+
+  const staleCases = [
+    {
+      name: 'attempt',
+      authorization: { expectedAttemptCount: 2 },
+    },
+    {
+      name: 'desired hash',
+      authorization: {
+        expectedDesiredStateHash: `state:v1:${'0'.repeat(64)}`,
+      },
+    },
+    {
+      name: 'error code',
+      authorization: { expectedErrorCode: 'different_safe_error' },
+    },
+  ];
+  for (const [index, staleCase] of staleCases.entries()) {
+    const terminal = await createTerminalEffect({
+      externalLeadId: `lead_recovery_stale_${index}_001`,
+    });
+    const authorization = {
+      recoveryKey: recoveryKey(`stale authorization ${staleCase.name}`),
+      expectedAttemptCount: 1,
+      expectedDesiredStateHash: terminal.desiredStateHash,
+      expectedErrorCode: 'hubspot_bad_request',
+      reasonCode: 'implementation_fix',
+      ...staleCase.authorization,
+    };
+    await assert.rejects(
+      admin.recoverFailedTerminal(terminal.effect.effect_key, authorization),
+      (error) => error.internal_error_code === 'postgres_recovery_stale_precondition',
+    );
+    assert.equal(
+      (await terminal.store.get(terminal.effect.effect_key)).status,
+      'failed_terminal',
+    );
+  }
+
+  await assert.rejects(
+    admin.recoverFailedTerminal(`effect:v1:${'f'.repeat(64)}`, {
+      recoveryKey: recoveryKey('missing effect'),
+      expectedAttemptCount: 1,
+      expectedDesiredStateHash: `state:v1:${'0'.repeat(64)}`,
+      expectedErrorCode: 'hubspot_bad_request',
+      reasonCode: 'implementation_fix',
+    }),
+    (error) => error.internal_error_code === 'postgres_recovery_not_found',
+  );
+
+  const nonTerminalRawLead = readJson('examples/lead-cold.json');
+  nonTerminalRawLead.external_lead_id = 'lead_recovery_non_terminal_001';
+  const nonTerminalPlan = planCommercialActions(
+    normalizeLead(nonTerminalRawLead),
+    qualifyLead(nonTerminalRawLead, aiOutput()),
+  );
+  const nonTerminalEffect = nonTerminalPlan.effects[0];
+  const nonTerminalHash = createDesiredStateHash(nonTerminalEffect);
+  const store = new PostgresEffectStore({ pool });
+  await store.prepare(nonTerminalEffect, nonTerminalHash);
+  await assert.rejects(
+    admin.recoverFailedTerminal(nonTerminalEffect.effect_key, {
+      recoveryKey: recoveryKey('non terminal effect'),
+      expectedAttemptCount: 1,
+      expectedDesiredStateHash: nonTerminalHash,
+      expectedErrorCode: 'hubspot_bad_request',
+      reasonCode: 'implementation_fix',
+    }),
+    (error) => error.internal_error_code === 'postgres_recovery_not_terminal',
+  );
+
+  await assert.rejects(
+    admin.recoverFailedTerminal(nonTerminalEffect.effect_key, {
+      recoveryKey: recoveryKey('invalid reason'),
+      expectedAttemptCount: 1,
+      expectedDesiredStateHash: nonTerminalHash,
+      expectedErrorCode: 'hubspot_bad_request',
+      reasonCode: 'operator_free_text',
+    }),
+    (error) => error.internal_error_code === 'postgres_recovery_invalid_request',
+  );
+  assert.equal(
+    (await pool.query('SELECT count(*)::integer AS count FROM effect_recovery_events')).rows[0].count,
+    0,
+  );
+});
+
+test('concurrent administrative workers permit one authorization and one transition', async () => {
+  const terminal = await createTerminalEffect({
+    externalLeadId: 'lead_recovery_concurrent_001',
+  });
+  const firstPool = new Pool({ connectionString, max: 1 });
+  const secondPool = new Pool({ connectionString, max: 1 });
+  const baseAuthorization = {
+    expectedAttemptCount: 1,
+    expectedDesiredStateHash: terminal.desiredStateHash,
+    expectedErrorCode: 'hubspot_bad_request',
+    reasonCode: 'implementation_fix',
+  };
+  let outcomes;
+  try {
+    outcomes = await Promise.allSettled([
+      new PostgresEffectRecovery({ pool: firstPool }).recoverFailedTerminal(
+        terminal.effect.effect_key,
+        { ...baseAuthorization, recoveryKey: recoveryKey('concurrent worker one') },
+      ),
+      new PostgresEffectRecovery({ pool: secondPool }).recoverFailedTerminal(
+        terminal.effect.effect_key,
+        { ...baseAuthorization, recoveryKey: recoveryKey('concurrent worker two') },
+      ),
+    ]);
+  } finally {
+    await Promise.all([firstPool.end(), secondPool.end()]);
+  }
+
+  assert.equal(outcomes.filter((outcome) => outcome.status === 'fulfilled').length, 1);
+  assert.equal(outcomes.filter((outcome) => outcome.status === 'rejected').length, 1);
+  assert.equal(
+    outcomes.find((outcome) => outcome.status === 'rejected').reason.internal_error_code,
+    'postgres_recovery_not_terminal',
+  );
+  assert.equal(
+    (await pool.query('SELECT count(*)::integer AS count FROM effect_recovery_events')).rows[0].count,
+    1,
+  );
+  const record = await terminal.store.get(terminal.effect.effect_key);
+  assert.equal(record.status, 'planned');
+  assert.equal(record.attempt_count, 1);
+});
+
+test('administrative recovery snapshots authorization before its first asynchronous boundary', async () => {
+  const terminal = await createTerminalEffect({
+    externalLeadId: 'lead_recovery_snapshot_001',
+  });
+  let announceConnect;
+  let releaseConnect;
+  const connectStarted = new Promise((resolve) => {
+    announceConnect = resolve;
+  });
+  const connectGate = new Promise((resolve) => {
+    releaseConnect = resolve;
+  });
+  const gatedPool = {
+    async connect() {
+      announceConnect();
+      await connectGate;
+      return pool.connect();
+    },
+  };
+  const authorization = {
+    recoveryKey: recoveryKey('authorization snapshot'),
+    expectedAttemptCount: 1,
+    expectedDesiredStateHash: terminal.desiredStateHash,
+    expectedErrorCode: 'hubspot_bad_request',
+    reasonCode: 'implementation_fix',
+  };
+
+  const pending = new PostgresEffectRecovery({ pool: gatedPool })
+    .recoverFailedTerminal(terminal.effect.effect_key, authorization);
+  await connectStarted;
+  authorization.expectedAttemptCount = 999;
+  authorization.expectedDesiredStateHash = `state:v1:${'0'.repeat(64)}`;
+  authorization.expectedErrorCode = 'mutated_error';
+  authorization.reasonCode = 'configuration_fix';
+  releaseConnect();
+
+  const result = await pending;
+  assert.equal(result.status, 'recovered');
+  assert.equal(result.observed_attempt_count, 1);
+  assert.equal(result.observed_desired_state_hash, terminal.desiredStateHash);
+  assert.equal(result.observed_error_code, 'hubspot_bad_request');
+  assert.equal(result.reason_code, 'implementation_fix');
+});
+
+test('recovering a terminal Contact leaves Task blocked until normal execution satisfies it', async () => {
+  const rawLead = readJson('examples/lead-warm.json');
+  rawLead.external_lead_id = 'lead_recovery_dependency_001';
+  const plan = planCommercialActions(
+    normalizeLead(rawLead),
+    qualifyLead(rawLead, aiOutput()),
+  );
+  const lead = plan.effects.find((effect) => effect.effect_type === 'crm.lead.upsert');
+  const task = plan.effects.find((effect) => effect.effect_type === 'crm.follow_up.upsert');
+  const adapters = fakeAdapters({
+    crm: {
+      faults: [{
+        effect_type: 'crm.lead.upsert',
+        attempt: 1,
+        retryable: false,
+        internal_error_code: 'hubspot_bad_request',
+      }],
+    },
+  });
+  const store = new PostgresEffectStore({ pool });
+
+  assert.equal(
+    (await executeActionPlan(plan, { store, adapters })).execution_status,
+    'failed_terminal',
+  );
+  const failedLead = await store.get(lead.effect_key);
+  assert.equal(failedLead.status, 'failed_terminal');
+  assert.equal(failedLead.attempt_count, 1);
+  assert.equal((await store.get(task.effect_key)).status, 'blocked');
+
+  await new PostgresEffectRecovery({ pool }).recoverFailedTerminal(
+    lead.effect_key,
+    {
+      recoveryKey: recoveryKey('blocked dependency recovery'),
+      expectedAttemptCount: 1,
+      expectedDesiredStateHash: failedLead.desired_state_hash,
+      expectedErrorCode: 'hubspot_bad_request',
+      reasonCode: 'implementation_fix',
+    },
+  );
+  assert.equal((await store.get(lead.effect_key)).status, 'planned');
+  assert.equal((await store.get(task.effect_key)).status, 'blocked');
+
+  assert.equal(
+    (await executeActionPlan(plan, { store, adapters })).execution_status,
+    'succeeded',
+  );
+  assert.equal((await store.get(lead.effect_key)).attempt_count, 2);
+  assert.equal((await store.get(lead.effect_key)).status, 'succeeded');
+  assert.equal((await store.get(task.effect_key)).attempt_count, 1);
+  assert.equal((await store.get(task.effect_key)).status, 'succeeded');
+  assert.equal(invocationCount(adapters, 'crm.lead.upsert'), 2);
+  assert.equal(invocationCount(adapters, 'crm.follow_up.upsert'), 1);
+  assert.equal(
+    (await pool.query('SELECT count(*)::integer AS count FROM effect_recovery_events')).rows[0].count,
+    1,
+  );
 });

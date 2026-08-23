@@ -97,6 +97,72 @@ function dependencyRequirements(effect, effectsByKey, hashesByKey) {
   });
 }
 
+function sanitizedDependencyResults(effect, effectsByKey, claim) {
+  try {
+    const resultDescriptor = Object.getOwnPropertyDescriptor(
+      claim,
+      'dependency_results',
+    );
+    const supplied = resultDescriptor?.value;
+    if (
+      !Array.isArray(supplied) ||
+      Object.getOwnPropertySymbols(supplied).length > 0 ||
+      supplied.length > effect.depends_on.length
+    ) {
+      return [];
+    }
+
+    const expectedTypes = effect.depends_on.map(
+      (effectKey) => effectsByKey.get(effectKey).effect_type,
+    );
+    const sanitized = [];
+    let previousExpectedIndex = -1;
+    for (let index = 0; index < supplied.length; index += 1) {
+      const item = Object.getOwnPropertyDescriptor(supplied, String(index))?.value;
+      if (
+        item === null ||
+        typeof item !== 'object' ||
+        Array.isArray(item) ||
+        ![Object.prototype, null].includes(Object.getPrototypeOf(item)) ||
+        Object.getOwnPropertySymbols(item).length > 0
+      ) {
+        return [];
+      }
+      const descriptors = Object.getOwnPropertyDescriptors(item);
+      if (
+        Object.keys(descriptors).sort().join('\0') !==
+          ['effect_type', 'external_reference'].sort().join('\0') ||
+        Object.values(descriptors).some(
+          (descriptor) =>
+            !Object.hasOwn(descriptor, 'value') ||
+            descriptor.get !== undefined ||
+            descriptor.set !== undefined,
+        )
+      ) {
+        return [];
+      }
+      const effectType = descriptors.effect_type.value;
+      const externalReference = descriptors.external_reference.value;
+      const expectedIndex = expectedTypes.indexOf(effectType);
+      if (
+        expectedIndex <= previousExpectedIndex ||
+        typeof externalReference !== 'string' ||
+        !SAFE_EXTERNAL_REFERENCE_PATTERN.test(externalReference)
+      ) {
+        return [];
+      }
+      sanitized.push({
+        effect_type: effectType,
+        external_reference: externalReference,
+      });
+      previousExpectedIndex = expectedIndex;
+    }
+    return sanitized;
+  } catch {
+    return [];
+  }
+}
+
 function effectResult(effect, record, executionAction) {
   return {
     effect_key: effect.effect_key,
@@ -180,11 +246,17 @@ async function executeActionPlan(plan, { store, adapters } = {}) {
     }
 
     const record = await store.get(effect.effect_key);
+    const dependencyResults = sanitizedDependencyResults(
+      effect,
+      effectsByKey,
+      claim,
+    );
     const adapterResult = await invokeAdapter(
       effect,
       {
         desired_state_hash: hashesByKey.get(effect.effect_key),
         attempt: record.attempt_count,
+        dependency_results: dependencyResults,
       },
       adapters,
     );

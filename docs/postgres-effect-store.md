@@ -13,6 +13,9 @@ The executor, ActionPlan, effect identities, policy v1, fake adapters, scoring,
 and qualification remain unchanged. Unit tests continue to use the in-memory
 store. PostgreSQL integration tests are explicit and never run in `npm test`.
 
+Administrative terminal-effect recovery is a separate capability. It is not
+part of the executor's store interface and cannot be invoked automatically.
+
 ## Local configuration
 
 The only supported automatic test target is a database whose URL uses loopback,
@@ -64,6 +67,71 @@ Migrations are numbered, checksummed, tracked in `schema_migrations`, and run in
 a transaction under a PostgreSQL advisory lock. An already-applied migration
 whose contents changed is rejected.
 
+Migration `002_create_effect_recovery_events.sql` adds the append-only
+application audit ledger for explicit recovery authorizations. It stores only a
+globally unique `recovery_key`, `effect_key`, prior terminal status, observed
+attempt count, observed desired-state hash, observed safe error code, a closed
+reason code, the observed failure timestamp, and the PostgreSQL recovery
+timestamp. It stores no effect payload, raw error, provider body, credential,
+token, or operator free text. A restrictive foreign key prevents deletion of an
+effect while recovery evidence refers to it. The application exposes no update
+or delete operation for recovery events.
+
+## Explicit administrative recovery
+
+`PostgresEffectRecovery.recoverFailedTerminal(effectKey, authorization)` is the
+only recovery primitive:
+
+```text
+failed_terminal
+      |
+      v
+explicit administrative authorization
+      |
+      v
+durable recovery event
+      |
+      v
+planned
+      |
+      v
+normal claim and execution
+```
+
+The authorization contains exactly:
+
+```text
+recoveryKey
+expectedAttemptCount
+expectedDesiredStateHash
+expectedErrorCode
+reasonCode
+```
+
+Allowed reasons are `implementation_fix` and `configuration_fix`. The input is
+copied and validated before the first asynchronous boundary. In one transaction
+the primitive serializes the globally unique recovery key, locks the effect,
+verifies that it is the exact expected `failed_terminal`, inserts the audit
+event, and changes only that row to `planned`. Stale attempts, hashes, error
+codes, missing/non-terminal effects, widened input, and unknown reasons fail
+closed without a partial event or transition.
+
+The transition preserves effect identity, version, type, operation,
+`external_lead_id`, desired/applied hashes, attempt count, external reference,
+dependencies, and creation time. It clears only terminal/runtime claim metadata
+needed for a later normal claim. The next claim increments the existing attempt
+count; it never resets history.
+
+An exact replay of the same recovery key and authorization returns
+`already_applied` without another event or transition. Reusing that key with a
+different effect or authorization is rejected. There is no `recover all`, HTTP
+endpoint, public CLI, scheduler, background retry, or executor hook.
+
+Dependent blocked effects are not reset manually. A later execution of the same
+ActionPlan first completes the recovered dependency and then the normal claim
+logic reevaluates blocked dependents. Recovery does not replace provider
+reconciliation and does not guarantee external exactly-once behavior.
+
 ## Atomic claims and leases
 
 `prepare`, `claim`, and explicit state transitions use short transactions on one
@@ -71,6 +139,12 @@ checked-out `pg` client. A claim locks the target effect and its dependencies in
 sorted key order with `SELECT ... FOR UPDATE`, verifies dependency state, then
 persists token, execution hash, attempt, and lease before committing. The
 adapter runs only after the transaction has ended.
+
+Those same locked dependency rows produce the successful claim's sanitized
+`dependency_results` snapshot. It contains only `effect_type` and
+`external_reference`; the executor consumes it without post-claim dependency
+reads, so later desired-state changes cannot alter the context that authorized
+execution.
 
 ```text
 executing + lease vigente  -> in_progress; no reclaim
@@ -107,9 +181,10 @@ process crashes
 markSucceeded never happens
 ```
 
-After the lease expires, another worker may repeat the external effect. Real
-adapters in Sprint 2 Part 2 must use provider idempotency keys, true upsert
-semantics, and reconciliation where the provider supports them. No background
-worker, automatic lease renewal, outbox, real CRM, Slack, or email exists yet.
+After the lease expires, another worker may repeat the external effect. The
+opt-in HubSpot adapter uses stable unique properties, provider upsert semantics,
+and read-before-write reconciliation to make those repetitions safe without
+claiming exactly-once. A separately opt-in Slack create-once adapter exists, but
+there is no background worker, automatic lease renewal, outbox, or email.
 
 The PostgreSQL driver is the pinned `pg@8.23.0`; no ORM is used.

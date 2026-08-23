@@ -12,9 +12,12 @@
     "demo:postgres": "node --env-file-if-exists=.env scripts/postgres-effect-demo.js",
     "eval:ollama": "node --env-file=.env scripts/ollama-evaluation.js",
     "test": "node --test",
-    "test:postgres": "node --env-file-if-exists=.env --test tests/integration/postgres-effect-store.integration.js",
+    "test:postgres": "node --env-file-if-exists=.env --test --test-concurrency=1 tests/integration/postgres-effect-store.integration.js tests/integration/slack-hot-alert.integration.js",
     "test:openai": "node --env-file=.env scripts/openai-integration.js",
-    "test:ollama": "node --env-file=.env scripts/ollama-integration.js"
+    "test:ollama": "node --env-file=.env scripts/ollama-integration.js",
+    "test:hubspot": "node --env-file=.env scripts/hubspot-integration.js",
+    "test:hubspot:hot": "node --env-file=.env scripts/hubspot-hot-integration.js",
+    "test:slack:hot": "node --env-file=.env scripts/slack-hot-alert-integration.js"
   },
   "dependencies": {
     "ajv": "8.20.0",

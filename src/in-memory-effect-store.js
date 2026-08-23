@@ -9,6 +9,7 @@ const EFFECT_STATES = Object.freeze([
 
 const DESIRED_STATE_HASH_PATTERN = /^state:v1:[a-f0-9]{64}$/;
 const SAFE_ERROR_CODE_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
+const SAFE_EXTERNAL_REFERENCE_PATTERN = /^[A-Za-z0-9._:/-]{1,200}$/;
 
 function publicRecord(record) {
   if (!record) return null;
@@ -38,6 +39,19 @@ function dependencySatisfied(record, requirement) {
   if (!record || record.status !== 'succeeded') return false;
   if (requirement.operation === 'create_once') return true;
   return record.applied_state_hash === requirement.desired_state_hash;
+}
+
+function dependencyResults(requirements, records) {
+  return requirements.flatMap((requirement) => {
+    const record = records.get(requirement.effect_key);
+    return typeof record?.external_reference === 'string' &&
+      SAFE_EXTERNAL_REFERENCE_PATTERN.test(record.external_reference)
+      ? [{
+          effect_type: record.effect_type,
+          external_reference: record.external_reference,
+        }]
+      : [];
+  });
 }
 
 class InMemoryEffectStore {
@@ -157,7 +171,14 @@ class InMemoryEffectStore {
     record.blocked_by = [];
     record.execution_token = executionToken;
     record.execution_state_hash = requestedStateHash;
-    return { decision: 'execute', execution_token: executionToken };
+    return {
+      decision: 'execute',
+      execution_token: executionToken,
+      dependency_results: dependencyResults(
+        dependencyRequirements,
+        this.#records,
+      ),
+    };
   }
 
   async markSucceeded(effectKey, executionToken, externalReference = null) {

@@ -8,10 +8,14 @@ them for later CRM and communication workflows.
 
 Sprint 0 provides the complete local fixture-based qualification pipeline.
 Sprint 1 adds isolated, opt-in OpenAI and local Ollama providers using Structured
-Outputs. Sprint 2 Part 1 adds an optional durable PostgreSQL effect ledger for
-local Docker-based testing. Normal tests and default demos use mocks or fixtures
-and make no model or external calls. HubSpot, Slack, Gmail, n8n, and real
-commercial integrations remain out of scope.
+Outputs. Sprint 2 adds an optional durable PostgreSQL effect ledger plus
+isolated, explicitly opt-in HubSpot CRM and Slack HOT-alert adapters. Controlled
+Developer Test Account validation succeeded for WARM Contact/Task and HOT
+Contact/Deal/Task flows with their required Contact associations. Controlled
+delivery to the isolated Slack workspace also succeeded and persisted its
+create-once reference. Identical reruns were suppressed by the ledger. Normal
+tests and default demos still make no model or commercial calls.
+Gmail, email, and n8n remain out of scope.
 
 The Ollama path has completed a real local end-to-end test. The OpenAI path is
 implemented and reached the Responses API, but its authorized real test was
@@ -34,6 +38,8 @@ Current deliverables:
 - local dependency-aware effect execution with fake adapters;
 - process-scoped in-memory duplicate suppression and retry state;
 - optional durable PostgreSQL claims, leases, retries, and duplicate suppression;
+- explicit, audited administrative recovery for one terminal PostgreSQL effect;
+- versioned HubSpot Contact/Deal/Task mapping and an opt-in CRM runner;
 - automated tests for every scoring threshold and category boundary;
 - safe environment-variable templates with local secrets excluded from Git;
 - isolated provider adapters and opt-in integration/evaluation commands.
@@ -49,7 +55,8 @@ Current deliverables:
 |-- package-lock.json
 |-- compose.postgres.yml
 |-- migrations/
-|   `-- 001_create_effect_ledger.sql
+|   |-- 001_create_effect_ledger.sql
+|   `-- 002_create_effect_recovery_events.sql
 |-- assets/
 |   |-- demo/
 |   `-- screenshots/
@@ -59,6 +66,7 @@ Current deliverables:
 |   |-- architecture.md
 |   |-- data-contract.md
 |   |-- effect-execution.md
+|   |-- hubspot-integration.md
 |   |-- normalized-lead-contract.md
 |   |-- ollama-integration.md
 |   |-- openai-integration.md
@@ -90,9 +98,14 @@ Current deliverables:
 |   |-- llm-integration-report.js
 |   |-- effect-executor.js
 |   |-- fake-effect-adapters.js
+|   |-- hubspot-adapter.js
+|   |-- hubspot-client.js
+|   |-- hubspot-config.js
+|   |-- hubspot-mapping.js
 |   |-- in-memory-effect-store.js
 |   |-- pipeline.js
 |   |-- postgres-config.js
+|   |-- postgres-effect-recovery.js
 |   |-- postgres-effect-store.js
 |   |-- postgres-migrations.js
 |   |-- providers/
@@ -106,6 +119,7 @@ Current deliverables:
 |-- scripts/
 |   |-- demo.js
 |   |-- effect-executor-demo.js
+|   |-- hubspot-integration.js
 |   |-- ollama-evaluation.js
 |   |-- ollama-integration.js
 |   |-- openai-integration.js
@@ -200,6 +214,43 @@ npm run test:ollama
 It uses the installed local model configured by `OLLAMA_MODEL`. See
 `docs/ollama-integration.md`.
 
+The HubSpot write runner is also opt-in and must not be executed without
+separate authorization and a manually prepared synthetic-only account setup:
+
+```powershell
+npm run test:hubspot
+npm run test:hubspot:hot
+```
+
+`HUBSPOT_ALLOW_REAL_WRITES=false` and `SLACK_ALLOW_REAL_WRITES=false` are the
+safe defaults. Each switch may become `true` only for its separately authorized
+single-provider run and must be returned to `false` afterward.
+
+`test:hubspot` is fixed to `examples/lead-warm.json`.
+`test:hubspot:hot` is separately fixed to `examples/lead-hot-hubspot.json` and
+requires explicit Deal pipeline and stage IDs. Neither command accepts a path,
+lead identity, or category from the CLI. Both require the durable PostgreSQL
+store and print only sanitized results. Before creating the pool, plan, adapter,
+or executor, they verify through HubSpot account-info that the authenticated
+Service Key belongs to the explicitly configured `HUBSPOT_EXPECTED_PORTAL_ID`.
+The HOT runner additionally verifies by GET that the configured stage belongs
+to the configured active Deal pipeline. Required custom properties are never
+created automatically. See `docs/hubspot-integration.md`.
+
+The Slack HOT-alert runner is separately opt-in and requires explicit
+authorization:
+
+```powershell
+npm run test:slack:hot
+```
+
+It is fixed to `examples/lead-hot-hubspot.json` and the canonical HOT alert
+identity. Channel and Team ID come only from validated configuration. Before
+opening PostgreSQL, `auth.test` must confirm the expected workspace. The runner
+then requires the three CRM effects to be durably succeeded and configures only
+the sales adapter. It never performs administrative recovery. See
+`docs/slack-integration.md`.
+
 The local calibration/evaluation runner is separately opt-in:
 
 ```powershell
@@ -227,8 +278,17 @@ select a lead category. Provider failures add zero AI points and preserve the
 deterministic qualification path.
 
 The local action planner can only consume the final application qualification.
-Its plan may be executed by the local executor through fake CRM and sales-alert
-adapters. No real CRM, notification, email, or network operation exists.
+Its plan may be executed through fake adapters or the separately authorized
+HubSpot adapter. HubSpot cannot add policy and cannot receive the lead message,
+AI rationale/components/confidence, diagnostics, prompts, or token usage. A
+Slack sales-alert adapter exists behind its separate opt-in runner. The HOT
+HubSpot runner still does not configure it and leaves the alert fail-closed as
+`adapter_not_configured`; the Slack runner never configures a CRM adapter and
+can proceed only after the CRM effects are durably succeeded.
+
+A successful dependent claim returns the sanitized dependency references
+captured by the store during the same atomic observation. The executor passes
+that snapshot to the adapter without rereading dependencies after claim.
 
 The in-memory store provides process-scoped duplicate suppression only. The
 optional PostgreSQL store provides a durable ledger and cross-process atomic
