@@ -1,187 +1,206 @@
 # AI Lead Qualification & CRM Automation
 
-An end-to-end sales automation case study for receiving inbound B2B leads,
-validating their data, applying explainable qualification rules, and preparing
-them for later CRM and communication workflows.
+An AI-assisted lead qualification system that scores B2B leads, turns
+qualification decisions into durable CRM actions, and routes high-value leads
+to HubSpot and Slack.
 
-## Status
+Built with deterministic scoring, optional AI evaluation, durable effect
+execution, idempotent suppression, and fail-closed provider integrations.
 
-Sprint 0 provides the complete local fixture-based qualification pipeline.
-Sprint 1 adds isolated, opt-in OpenAI and local Ollama providers using Structured
-Outputs. Sprint 2 adds an optional durable PostgreSQL effect ledger plus
-isolated, explicitly opt-in HubSpot CRM and Slack HOT-alert adapters. Controlled
-Developer Test Account validation succeeded for WARM Contact/Task and HOT
-Contact/Deal/Task flows with their required Contact associations. Controlled
-delivery to the isolated Slack workspace also succeeded and persisted its
-create-once reference. Identical reruns were suppressed by the ledger. Normal
-tests and default demos still make no model or commercial calls.
-Gmail, email, and n8n remain out of scope.
+> The model evaluates. The application scores. The application decides.
 
-The Ollama path has completed a real local end-to-end test. The OpenAI path is
-implemented and reached the Responses API, but its authorized real test was
-blocked by HTTP 429 `insufficient_quota`; it has not yet completed a successful
-end-to-end provider evaluation.
+## At a glance
 
-Current deliverables:
+- Validates and normalizes inbound leads against closed JSON Schema contracts.
+- Combines explainable deterministic scoring (0–75) with an optional,
+  code-derived AI contribution (0–25).
+- Keeps final `hot`, `warm`, or `cold` classification in application code.
+- Converts qualification into a versioned `ActionPlan` with deterministic
+  effect identities and an allowlisted CRM payload.
+- Executes effects through provider-neutral adapters and either a process-local
+  in-memory store or a durable PostgreSQL ledger.
+- Supports explicitly authorized HubSpot CRM writes and create-once Slack HOT
+  alerts while keeping real writes disabled by default.
 
-- JSON Schema for the inbound lead payload;
-- concise contract documentation;
-- synthetic fixtures for the initial scenarios;
-- standalone deterministic scoring with a 75-point maximum;
-- code-derived qualitative AI scoring, fail-closed validation, and confidence handling;
-- versioned prompt templates with an explicit prompt-injection boundary;
-- executable input validation and a canonical normalized lead contract;
-- Draft 2020-12 runtime validation with schemas as the structural source of truth;
-- local end-to-end qualification with auditable fallback states;
-- pure commercial action planning with a closed HOT/WARM/COLD policy;
-- deterministic effect identities and an explicit CRM-safe payload boundary;
-- local dependency-aware effect execution with fake adapters;
-- process-scoped in-memory duplicate suppression and retry state;
-- optional durable PostgreSQL claims, leases, retries, and duplicate suppression;
-- explicit, audited administrative recovery for one terminal PostgreSQL effect;
-- versioned HubSpot Contact/Deal/Task mapping and an opt-in CRM runner;
-- automated tests for every scoring threshold and category boundary;
-- safe environment-variable templates with local secrets excluded from Git;
-- isolated provider adapters and opt-in integration/evaluation commands.
+The normal test suite and local demos use synthetic `.example` data and do not
+call model or commercial providers.
 
-## Repository structure
+## How it works
 
-```text
-.
-|-- README.md
-|-- .env.example
-|-- .gitignore
-|-- package.json
-|-- package-lock.json
-|-- compose.postgres.yml
-|-- migrations/
-|   |-- 001_create_effect_ledger.sql
-|   `-- 002_create_effect_recovery_events.sql
-|-- assets/
-|   |-- demo/
-|   `-- screenshots/
-|-- docs/
-|   |-- ai-output-contract.md
-|   |-- action-planning.md
-|   |-- architecture.md
-|   |-- data-contract.md
-|   |-- effect-execution.md
-|   |-- hubspot-integration.md
-|   |-- normalized-lead-contract.md
-|   |-- ollama-integration.md
-|   |-- openai-integration.md
-|   |-- postgres-effect-store.md
-|   `-- scoring.md
-|-- examples/
-|   |-- lead-cold.json
-|   |-- lead-duplicate.json
-|   |-- lead-hot.json
-|   |-- lead-invalid.json
-|   `-- lead-warm.json
-|-- schemas/
-|   |-- ai-output.schema.json
-|   |-- action-plan.schema.json
-|   |-- lead-input.schema.json
-|   `-- normalized-lead.schema.json
-|-- prompts/
-|   |-- lead-qualification.system.md
-|   `-- lead-qualification.user.md
-|-- src/
-|   |-- ai-input.js
-|   |-- action-plan-validation.js
-|   |-- action-planner.js
-|   |-- action-policy.js
-|   |-- ai-diagnostics.js
-|   |-- ai-output.js
-|   |-- ai-prompt.js
-|   |-- lead-input.js
-|   |-- llm-integration-report.js
-|   |-- effect-executor.js
-|   |-- fake-effect-adapters.js
-|   |-- hubspot-adapter.js
-|   |-- hubspot-client.js
-|   |-- hubspot-config.js
-|   |-- hubspot-mapping.js
-|   |-- in-memory-effect-store.js
-|   |-- pipeline.js
-|   |-- postgres-config.js
-|   |-- postgres-effect-recovery.js
-|   |-- postgres-effect-store.js
-|   |-- postgres-migrations.js
-|   |-- providers/
-|   |   |-- ollama-provider.js
-|   |   |-- ollama-schema.js
-|   |   `-- openai-provider.js
-|   |-- qualification.js
-|   |-- schema-validation.js
-|   |-- structured-input.js
-|   `-- scoring.js
-|-- scripts/
-|   |-- demo.js
-|   |-- effect-executor-demo.js
-|   |-- hubspot-integration.js
-|   |-- ollama-evaluation.js
-|   |-- ollama-integration.js
-|   |-- openai-integration.js
-|   |-- postgres-effect-demo.js
-|   `-- postgres-migrate.js
-|-- tests/
-|   |-- fixtures/ai/
-|   |-- fixtures/leads/
-|   |-- ai-input.test.js
-|   |-- action-planner.test.js
-|   |-- ai-diagnostics.test.js
-|   |-- ai-output.test.js
-|   |-- ai-scoring-integration.test.js
-|   |-- demo.test.js
-|   |-- effect-executor-demo.test.js
-|   |-- effect-executor.test.js
-|   |-- lead-input.test.js
-|   |-- openai-provider.test.js
-|   |-- openai-integration-report.test.js
-|   |-- ollama-provider.test.js
-|   |-- ollama-schema.test.js
-|   |-- ollama-evaluation.test.js
-|   |-- pipeline.test.js
-|   |-- postgres-config.test.js
-|   |-- prompts.test.js
-|   |-- schema-parity.test.js
-|   |-- scoring-cases.json
-|   |-- scoring.test.js
-|   `-- integration/
-|       `-- postgres-effect-store.integration.js
-`-- workflows/
+1. Validate the raw lead and normalize it into the internal contract.
+2. Apply deterministic business rules for up to 75 points.
+3. Optionally send a PII-minimized payload to an LLM for bounded qualitative
+   components; validate the response and derive up to 25 points in code.
+4. Apply the confidence gate, calculate the total score, and classify the lead
+   in application code.
+5. Produce a closed, versioned commercial action plan for the final category.
+6. Validate the plan structurally and semantically, then execute it through a
+   replaceable effect store and provider adapters.
+7. Persist claims, partial progress, safe external references, and suppression
+   state when PostgreSQL is enabled.
+
+Invalid input produces no effects. An unavailable or invalid AI provider falls
+back to deterministic qualification with zero effective AI points.
+
+## Architecture
+
+```mermaid
+flowchart TB
+    Lead[Inbound lead] --> Input[Validate and normalize]
+    Input --> Deterministic[Deterministic scoring<br/>0–75]
+    Input --> SafeAI[PII-minimized AI input]
+    SafeAI --> Provider[Optional OpenAI or Ollama provider]
+    Provider --> ValidateAI[Validate structured components]
+    ValidateAI --> AIScore[Application derives AI score<br/>and applies confidence gate]
+    Deterministic --> Qualification[Application calculates total<br/>and decides HOT / WARM / COLD]
+    AIScore --> Qualification
+
+    Input --> Planner[Pure action planner]
+    Qualification --> Planner
+    Planner --> Plan[Versioned ActionPlan]
+    Plan --> PlanValidation[Structural and semantic validation]
+    PlanValidation --> Executor[Effect Executor<br/>coordinates execution]
+
+    Executor --> Store[EffectStore<br/>claim · state · dependencies · suppression]
+    Store -. implementation .-> Memory[InMemoryEffectStore<br/>process-scoped]
+    Store -. implementation .-> Postgres[PostgresEffectStore<br/>durable ledger]
+    Store -->|claim plus atomic dependency_results| Executor
+
+    Executor --> HubSpotAdapter[HubSpot adapter]
+    Executor --> SlackAdapter[Slack adapter]
+    HubSpotAdapter --> HubSpot[HubSpot CRM]
+    SlackAdapter --> Slack[Slack]
 ```
 
-## Local verification
+The store never calls HubSpot or Slack. It controls effect state and returns a
+claim decision to the executor. For the HOT Slack alert, the claim includes the
+CRM `dependency_results` captured atomically by the store; the Slack path uses
+that snapshot and does not reread dependencies after the claim. See the
+[architecture notes](docs/architecture.md) and
+[effect execution contract](docs/effect-execution.md).
 
-Run the complete local test suite with:
+## Verified Results
+
+These results are evidence from automated checks and controlled test accounts,
+not claims about production operation.
+
+### Automated verification
+
+- Offline unit and mock-based tests cover validation, scoring boundaries,
+  qualification fallback, action-plan trust boundaries, provider adapters,
+  executor concurrency, safe diagnostics, and idempotent suppression.
+- Isolated PostgreSQL integration tests cover migrations, atomic claims,
+  leases, retries, recovery, dependency snapshots, process restarts, and
+  create-once behavior.
+- A local Ollama observation used `qwen3.5:9b` for 15 sequential runs—five each
+  for synthetic HOT, WARM, and COLD fixtures. All outputs passed the full local
+  AI schema and showed zero within-fixture variance. This small synthetic run is
+  not a benchmark or evidence of model generalization.
+
+### Controlled HubSpot Developer Test Account validation
+
+- WARM: Contact plus normal follow-up Task.
+- HOT: Contact plus Deal plus urgent Task.
+- Required Task-to-Contact and Deal-to-Contact associations were verified.
+- Identical reruns were suppressed through the durable ledger.
+- Only synthetic fixtures and an isolated Developer Test Account were used.
+
+![Controlled HOT CRM result in HubSpot](assets/screenshots/hubspot-hot-lead.png)
+
+*Controlled HOT CRM evidence: the Contact, high-priority follow-up Task, and
+associated NovaTech `ai_automation` Deal. Other HubSpot-generated interface
+content is not attributed to NexoFlow.*
+
+### Controlled Slack validation
+
+- One HOT `sales.hot_alert.create_once` effect was delivered to an isolated
+  Slack workspace after its three CRM dependencies succeeded.
+- The sanitized Slack external reference was persisted durably.
+- A subsequent identical execution was suppressed as create-once.
+
+![Controlled HOT alert delivered to Slack](assets/screenshots/slack-hot-alert.png)
+
+*A single controlled HOT alert delivered by the NexoFlow HOT Lead Alerts app to
+an isolated Slack workspace and channel. Its durable `create_once` state supports
+later suppression; it is not an exactly-once external-delivery guarantee.*
+
+### Deliberate limitations
+
+- The OpenAI adapter reached the Responses API, but the authorized real test
+  was blocked by HTTP 429 `insufficient_quota`. It is implemented and covered
+  by mocks, but has not completed a successful end-to-end OpenAI evaluation.
+- The system does not claim exactly-once external delivery. PostgreSQL cannot
+  close the crash window between provider success and durable completion.
+- Real integrations were validated in controlled, synthetic environments; they
+  are not presented as production deployments.
+
+## Engineering Highlights
+
+- **Explainable hybrid qualification.** Deterministic rules remain visible and
+  testable; optional AI supplies only bounded qualitative components.
+- **Application-owned decisions.** Models cannot return aggregate scores,
+  categories, or commercial actions. The application derives all three.
+- **Closed action contract.** A versioned `ActionPlan` and executable policy
+  define exact effect types, order, dependencies, operations, and priorities.
+- **Provider-neutral boundaries.** LLM, CRM, and alert providers sit behind
+  small interfaces; business rules are not duplicated inside adapters.
+- **Durable execution ledger.** PostgreSQL persists effect identity, desired and
+  applied state, claims, leases, attempts, partial success, and safe references.
+- **Idempotent suppression.** Stable identities suppress unchanged upserts and
+  successful create-once effects across process restarts.
+- **Atomic dependency snapshot.** Dependency state and safe references are
+  captured in the same claim transaction, avoiding a post-claim TOCTOU read.
+- **Explicit failure lifecycle.** Retryable failures, terminal failures, lease
+  expiry, stale tokens, and audited administrative recovery are distinct states.
+- **Fail-closed real-write controls.** Fixed runners, account/workspace guards,
+  loopback `_test` database guards, closed destinations, and safe defaults limit
+  accidental external effects.
+- **Data minimization.** Synthetic fixtures use reserved domains; AI input,
+  effect payloads, Slack messages, and diagnostics each have explicit allowlists.
+
+Deep dives: [qualification architecture](docs/architecture.md),
+[action planning](docs/action-planning.md),
+[PostgreSQL guarantees](docs/postgres-effect-store.md), and
+[provider-safe AI output](docs/ai-output-contract.md).
+
+## Explore the project
+
+### Commercial action policy
+
+| Final result | Planned effects |
+| --- | --- |
+| `hot` | Contact + Deal + urgent follow-up Task + create-once Slack alert |
+| `warm` | Contact + normal follow-up Task |
+| `cold` | Contact |
+| Invalid input | No effects |
+
+In code, these map to `crm.lead.upsert`, `crm.opportunity.upsert`,
+`crm.follow_up.upsert`, and `sales.hot_alert.create_once`. The
+[policy v1 documentation](docs/action-planning.md) defines the exact dependency
+graph.
+
+### Tech stack
+
+- Node.js and the built-in `node:test` runner
+- JSON Schema Draft 2020-12 with Ajv
+- PostgreSQL with `pg` and versioned SQL migrations
+- OpenAI Responses API and local Ollama Chat API
+- HubSpot REST APIs and Slack Web API through native `fetch`
+- Docker Compose for the isolated PostgreSQL test service
+
+### Quick start
 
 ```powershell
+npm ci
 npm test
-```
-
-Run the synthetic local pipeline demo with:
-
-```powershell
 npm run demo
-```
-
-The demo prints only the lead ID, deterministic score, derived AI scores, total,
-category, and processing status. It does not print names, email addresses, phone
-numbers, company names, or messages.
-
-Run the synthetic local effect-execution demo with:
-
-```powershell
 npm run demo:effects
 ```
 
-It uses only the pure planner, an in-memory store, and fake adapters. It makes no
-network or model calls and prints no PII or effect payloads.
+The demos are local and synthetic. They print identifiers, scores, categories,
+statuses, and invocation counts without unnecessary PII.
 
-The durable PostgreSQL path is opt-in and requires only the local Compose
-service:
+For the optional durable path:
 
 ```powershell
 npm run db:postgres:up
@@ -189,113 +208,90 @@ npm run test:postgres
 npm run demo:postgres
 ```
 
-`npm test` never connects to PostgreSQL. The durable demo executes with fake
-adapters, recreates the Node pool/store, and demonstrates that the second
-process observes and suppresses the first process's successes. PostgreSQL does
-not provide exactly-once delivery across the external-provider crash window.
-See `docs/postgres-effect-store.md`.
+The PostgreSQL integration suite is destructive only inside a guarded,
+loopback database whose name ends in `_test` and whose URL contains no query
+parameters. See [the durable-store guide](docs/postgres-effect-store.md).
 
-The real provider test is intentionally separate and must never be included in
-`npm test`:
+### Safe execution
 
-```powershell
-npm run test:openai
-```
+- `.env` is ignored; [`.env.example`](.env.example) contains safe names and
+  placeholders only.
+- `HUBSPOT_ALLOW_REAL_WRITES=false` and `SLACK_ALLOW_REAL_WRITES=false` are the
+  defaults.
+- `npm test` does not require PostgreSQL, an LLM, HubSpot, or Slack.
+- Real-provider commands are opt-in, fixed to synthetic fixtures, and require
+  explicit configuration and authorization.
+- Provider errors are reduced to bounded, allowlisted diagnostics; secrets,
+  headers, raw requests, raw provider bodies, and stack traces do not cross the
+  integration boundary.
 
-This command loads the ignored local `.env`, may consume OpenAI credits, and must
-only be run explicitly after authorization. See `docs/openai-integration.md`.
+### Real integrations
 
-The Ollama inference test is also explicit and is never part of `npm test`:
+| Integration | Status | Explicit command | Details |
+| --- | --- | --- | --- |
+| OpenAI | Implemented; real request quota-blocked | `npm run test:openai` | [Guide](docs/openai-integration.md) |
+| Ollama | Local end-to-end path validated | `npm run test:ollama` | [Guide](docs/ollama-integration.md) |
+| HubSpot WARM | Controlled Developer Test Account validation completed | `npm run test:hubspot` | [Guide](docs/hubspot-integration.md) |
+| HubSpot HOT | Controlled Developer Test Account validation completed | `npm run test:hubspot:hot` | [Guide](docs/hubspot-integration.md) |
+| Slack HOT alert | Controlled isolated-workspace validation completed | `npm run test:slack:hot` | [Guide](docs/slack-integration.md) |
 
-```powershell
-npm run test:ollama
-```
+These commands can consume credits or create external effects. Do not run them
+without the corresponding isolated environment and explicit authorization.
 
-It uses the installed local model configured by `OLLAMA_MODEL`. See
-`docs/ollama-integration.md`.
-
-The HubSpot write runner is also opt-in and must not be executed without
-separate authorization and a manually prepared synthetic-only account setup:
-
-```powershell
-npm run test:hubspot
-npm run test:hubspot:hot
-```
-
-`HUBSPOT_ALLOW_REAL_WRITES=false` and `SLACK_ALLOW_REAL_WRITES=false` are the
-safe defaults. Each switch may become `true` only for its separately authorized
-single-provider run and must be returned to `false` afterward.
-
-`test:hubspot` is fixed to `examples/lead-warm.json`.
-`test:hubspot:hot` is separately fixed to `examples/lead-hot-hubspot.json` and
-requires explicit Deal pipeline and stage IDs. Neither command accepts a path,
-lead identity, or category from the CLI. Both require the durable PostgreSQL
-store and print only sanitized results. Before creating the pool, plan, adapter,
-or executor, they verify through HubSpot account-info that the authenticated
-Service Key belongs to the explicitly configured `HUBSPOT_EXPECTED_PORTAL_ID`.
-The HOT runner additionally verifies by GET that the configured stage belongs
-to the configured active Deal pipeline. Required custom properties are never
-created automatically. See `docs/hubspot-integration.md`.
-
-The Slack HOT-alert runner is separately opt-in and requires explicit
-authorization:
+### Testing
 
 ```powershell
-npm run test:slack:hot
+npm test               # offline unit and mock-based suite
+npm run test:postgres  # isolated PostgreSQL integration suite
 ```
 
-It is fixed to `examples/lead-hot-hubspot.json` and the canonical HOT alert
-identity. Channel and Team ID come only from validated configuration. Before
-opening PostgreSQL, `auth.test` must confirm the expected workspace. The runner
-then requires the three CRM effects to be durably succeeded and configures only
-the sales adapter. It never performs administrative recovery. See
-`docs/slack-integration.md`.
+Real model and commercial integration runners are deliberately excluded from
+both normal test commands. The test design emphasizes thresholds, invalid
+inputs, schema parity, prompt injection, PII exclusion, concurrency, stale
+claims, partial failures, recovery, reconciliation, and sanitized errors.
 
-The local calibration/evaluation runner is separately opt-in:
+### Project structure
 
-```powershell
-npm run eval:ollama
+```text
+src/         Qualification, planning, execution, stores, and provider adapters
+scripts/     Synthetic demos and explicit integration runners
+tests/       Unit, adversarial, mock, and isolated integration coverage
+docs/        Contracts, architecture, provider guides, and safety boundaries
+examples/    Synthetic lead fixtures using reserved .example domains
+schemas/     Authoritative JSON Schema contracts
+migrations/  Versioned PostgreSQL effect-ledger migrations
+prompts/     Versioned qualitative-evaluation prompt templates
 ```
 
-It performs five sequential observations for each synthetic HOT, WARM, and COLD
-fixture. Sanitized concrete results are written to a Git-ignored local artifact;
-only the runner, methodology, and unit-tested aggregation logic are versioned.
+### Documentation
 
-The initial observation used local `qwen3.5:9b`: 15 runs total (5 HOT, 5 WARM,
-5 COLD), 100% authoritative-schema validation success, and zero observed
-variance in AI scores and qualitative components within each fixture. This is a
-small evaluation over three synthetic fixtures. It is not evidence of
-generalization and must not be interpreted as a general benchmark of Qwen.
+| Topic | Document |
+| --- | --- |
+| System boundaries and data flow | [Architecture](docs/architecture.md) |
+| Inbound and normalized data | [Lead input](docs/data-contract.md) · [Normalized lead](docs/normalized-lead-contract.md) |
+| Deterministic and AI scoring | [Scoring](docs/scoring.md) · [AI output](docs/ai-output-contract.md) |
+| Commercial policy | [Action planning](docs/action-planning.md) |
+| Executor and local idempotency | [Effect execution](docs/effect-execution.md) |
+| Durable ledger and recovery | [PostgreSQL effect store](docs/postgres-effect-store.md) |
+| Provider integrations | [OpenAI](docs/openai-integration.md) · [Ollama](docs/ollama-integration.md) · [HubSpot](docs/hubspot-integration.md) · [Slack](docs/slack-integration.md) |
 
-## Safety and scope
+### Guarantees and limitations
 
-All examples are synthetic and use the reserved `.example` top-level domain.
-Never commit API keys, OAuth credentials, access or refresh tokens, Slack
-webhook URLs, or real customer data.
+The project guarantees fail-closed contract validation, application-owned
+classification, deterministic effect identity, process-scoped duplicate
+suppression in memory, and durable claim/suppression state with PostgreSQL.
+Invalid leads have zero effects; AI failure preserves deterministic fallback.
 
-The provider can evaluate components but cannot provide an aggregate score or
-select a lead category. Provider failures add zero AI points and preserve the
-deterministic qualification path.
+It does not provide a public ingestion API, background workers, automatic lease
+renewal, an outbox, multi-tenancy, provider-wide exactly-once delivery, email,
+Gmail, or n8n. External systems can still fail or be modified independently, so
+provider reconciliation and audited recovery remain part of the operational
+model.
 
-The local action planner can only consume the final application qualification.
-Its plan may be executed through fake adapters or the separately authorized
-HubSpot adapter. HubSpot cannot add policy and cannot receive the lead message,
-AI rationale/components/confidence, diagnostics, prompts, or token usage. A
-Slack sales-alert adapter exists behind its separate opt-in runner. The HOT
-HubSpot runner still does not configure it and leaves the alert fail-closed as
-`adapter_not_configured`; the Slack runner never configures a CRM adapter and
-can proceed only after the CRM effects are durably succeeded.
+### Project status
 
-A successful dependent claim returns the sanitized dependency references
-captured by the store during the same atomic observation. The executor passes
-that snapshot to the adapter without rereading dependencies after claim.
-
-The in-memory store provides process-scoped duplicate suppression only. The
-optional PostgreSQL store provides a durable ledger and cross-process atomic
-claims, but the project still does not claim exactly-once external delivery.
-See `docs/effect-execution.md` and `docs/postgres-effect-store.md`.
-
-`ajv` and `ajv-formats` validate the versioned Draft 2020-12 schemas locally.
-The official `openai` SDK is used only behind its isolated opt-in provider. The
-Ollama adapter uses Node's native `fetch` and adds no dependency. Durable effect
-storage uses pinned `pg` with explicit SQL and no ORM.
+The qualification core, pluggable LLM boundary, commercial action planner,
+in-memory and PostgreSQL execution stores, controlled HubSpot flows, and the
+create-once Slack HOT alert are implemented. Normal development remains fully
+synthetic and safe by default. Production operations, deployment automation,
+and additional communication channels remain outside the current scope.
